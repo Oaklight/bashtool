@@ -20,8 +20,11 @@ test = ["pytest>=7.0.0"]
 Repository = "https://github.com/Oaklight/bashtool"
 Issues = "https://github.com/Oaklight/bashtool/issues"
 
-[tool.setuptools]
-py-modules = ["bashtool"]
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+bashtool = ["py.typed"]
 
 [tool.setuptools.dynamic]
 version = { attr = "bashtool.__version__" }

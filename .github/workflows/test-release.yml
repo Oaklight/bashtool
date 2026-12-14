@@ -24,7 +24,7 @@ jobs:
       - name: Verify version matches input
         run: |
           VERSION="${{ inputs.version }}"
-          CUR=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' bashtool.py)
+          CUR=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/bashtool/bashtool.py)
           [ "$CUR" = "$VERSION" ] || { echo "::error::version mismatch: $CUR != $VERSION"; exit 1; }
 
   build-publish:

@@ -30,9 +30,9 @@ jobs:
         run: |
           VERSION="${{ inputs.version }}"
           TAG="v${VERSION}"
-          CUR=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' bashtool.py)
+          CUR=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/bashtool/bashtool.py)
           if [ "$CUR" != "$VERSION" ]; then
-            echo "::error::version mismatch: bashtool.py has $CUR, input is $VERSION"
+            echo "::error::version mismatch: src/bashtool/bashtool.py has $CUR, input is $VERSION"
             exit 1
           fi
           if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then

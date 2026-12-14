@@ -30,8 +30,7 @@ jobs:
         with:
           filters: |
             code:
-              - 'bashtool.py'
-              - '__init__.py'
+              - 'src/**'
               - 'tests/**'
               - 'pyproject.toml'
               - '.pre-commit-config.yaml'

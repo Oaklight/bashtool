@@ -1,6 +1,29 @@
-# bashtool
+<p align="center">
+  <h1 align="center">bashtool</h1>
+</p>
 
-Shell command execution with built-in safety validation. Zero external dependencies.
+<p align="center">
+  <a href="https://pypi.org/project/bashtool/"><img src="https://img.shields.io/pypi/v/bashtool?color=green" alt="PyPI"></a>
+  <a href="https://test.pypi.org/project/bashtool/"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Ftest.pypi.org%2Fpypi%2Fbashtool%2Fjson&query=%24.info.version&label=TestPyPI&color=blue" alt="TestPyPI"></a>
+  <a href="https://github.com/Oaklight/bashtool/releases/latest"><img src="https://img.shields.io/github/v/release/Oaklight/bashtool?color=green" alt="Release"></a>
+  <a href="https://github.com/Oaklight/bashtool/actions/workflows/ci.yml"><img src="https://github.com/Oaklight/bashtool/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
+
+<p align="center">
+  <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="MIT"></a>
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue.svg" alt="Python 3.10+">
+  <img src="https://img.shields.io/badge/runtime%20deps-zero-brightgreen.svg" alt="zero runtime dependencies">
+</p>
+
+<p align="center">
+  English | <a href="README_zh.md">中文</a>
+</p>
+
+**One `execute()` call — safe shell execution for LLM agents.**
+
+Bashtool is a standalone library that gives LLM agents a single, uniform way to run shell commands. It has **zero runtime dependencies** (pure standard library), so it installs anywhere and never forces a dependency upgrade.
+
+Every call goes through a deny-list validator, runs in its own process group so a timeout kills the whole tree, truncates output to prevent memory exhaustion, and returns a structured result.
 
 ## What it does
 
@@ -13,6 +36,24 @@ Shell command execution with built-in safety validation. Zero external dependenc
   `CommandTimeoutError`. A descendant that leaves the session (`setsid`) is outside the process
   group and is not killed; its partial output is still returned on the error
 - **Working directory** -- optional `cwd` parameter with existence validation
+
+## Why
+
+LLM agents need to run shell commands, but raw `subprocess` is unsafe: a hallucinated `rm -rf /` or `curl | bash` can destroy the host. Hand-rolling validation per project is tedious and rots quickly.
+
+- **Deny-list first.** 20+ patterns block destructive commands before the subprocess is spawned — recursive `rm` of protected trees, privilege escalation, fork bombs, pipe-to-shell, etc.
+- **Structural `rm` analysis.** Only `rm -rf` of the root, system directories (`/etc`, `/usr/bin`, `/lib*`, `/boot`, …), `$HOME`/`~`, `.`/`..`, and wildcard sweeps over those are blocked. App subtrees (`/tmp/build`, `/srv/app/cache`, `/etc/nginx/cache`) stay allowed.
+- **Shell-aware parsing.** Wrapper chains (`sudo -u`, `env -i`, `nice`, `timeout`, `xargs`, `busybox`), `find -exec` payloads, `sh -c` payloads, `$(…)` substitutions, and every segment between `;`, `&`, `|`, `&&`, `||` is inspected. Separators inside quotes are text.
+- **Process-group timeout.** The command runs in its own session; on timeout the whole tree (shell + children) is killed with a SIGTERM grace period. A `CommandTimeoutError` is raised carrying partial output.
+- **Zero runtime deps.** Standard library only — no extra installs, no lockfile conflicts.
+
+## Install
+
+```sh
+pip install bashtool
+```
+
+Or vendored as a git submodule of [toolregistry-hub](https://github.com/Oaklight/toolregistry-hub) at `src/toolregistry_hub/bashtool` (the Hub attaches tool metadata itself; the package stays dependency-free).
 
 ## Usage
 
@@ -103,6 +144,19 @@ The deny-list itself, as `list[tuple[re.Pattern[str], str]]`. Importable for ext
 | System control | `shutdown`, `reboot`, `halt`, `kill -9 1` |
 | Pipe-to-shell | `curl ... \| bash`, `wget ... \| sh` |
 
+## Development
+
+```sh
+pip install -e ".[dev]"
+pytest
+```
+
+Release is by tag (`v*`) through the `release.yml` workflow: verify version, tag, build, publish to PyPI, create a GitHub release.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) — history carried over from toolregistry-hub plus this package's own releases.
+
 ## License
 
-MIT
+MIT. Bashtool does not collect telemetry.

@@ -37,10 +37,19 @@ from pathlib import Path
 _UNSAFE_WARNED = False
 
 
+def _env_is_unsafe() -> bool:
+    """Whether the environment requests unsafe mode (no side effects)."""
+    return os.environ.get("BASHTOOL_UNSAFE", "") not in ("", "0", "false")
+
+
 def _is_unsafe_mode() -> bool:
-    """Check whether deny-list validation is disabled via environment."""
+    """Check whether deny-list validation is disabled via environment.
+
+    Kept for backward compatibility; new code should use
+    :meth:`BashTool._is_unsafe_mode` on an instance.
+    """
     global _UNSAFE_WARNED
-    enabled = os.environ.get("BASHTOOL_UNSAFE", "") not in ("", "0", "false")
+    enabled = _env_is_unsafe()
     if enabled and not _UNSAFE_WARNED:
         print("bashtool: BASHTOOL_UNSAFE is set, deny list disabled", file=sys.stderr)
         _UNSAFE_WARNED = True
@@ -914,46 +923,40 @@ def _kill_process_tree(proc: subprocess.Popen, grace: float = 0.5) -> None:
 
 
 class BashTool:
-    """Shell command execution with built-in safety validation."""
+    """Shell command execution with built-in safety validation.
 
-    @staticmethod
-    def execute(
+    Args:
+        unsafe: When ``True``, disable the deny-list for this instance.
+            When ``False``, always enforce it.  When ``None`` (default),
+            follow the ``BASHTOOL_UNSAFE`` environment variable.
+    """
+
+    def __init__(self, unsafe: bool | None = None) -> None:
+        self._unsafe: bool | None = unsafe
+        self._warned: bool = False
+
+    def _is_unsafe_mode(self) -> bool:  # type: ignore[override]
+        """Whether deny-list validation is disabled for this instance."""
+        enabled = self._unsafe if self._unsafe is not None else _env_is_unsafe()
+        if enabled and not self._warned:
+            print("bashtool: BASHTOOL_UNSAFE is set, deny list disabled", file=sys.stderr)
+            self._warned = True
+        return enabled
+
+    def _instance_validate(self, command: str) -> None:
+        """Instance-aware wrapper for :func:`validate_command`."""
+        if self._is_unsafe_mode():
+            return
+        _validate(command, 0)
+
+    def _execute_impl(
+        self,
         command: str,
         timeout: int = 120,
         cwd: str | None = None,
     ) -> dict:
-        """Execute a shell command and return its output.
-
-        The command is first validated against a built-in deny list of
-        known-dangerous patterns.  If the command passes validation it is
-        executed via ``subprocess.Popen`` with ``shell=True``, in its own
-        session so that a timeout can kill the whole process tree.
-
-        Args:
-            command: The shell command to execute.
-            timeout: Maximum wall-clock seconds before the process is
-                killed.  Defaults to 120.
-            cwd: Working directory for the command.  If ``None``, the
-                current process working directory is used.
-
-        Returns:
-            A dict with keys:
-
-            - ``stdout`` (str): captured standard output (truncated at 64 KB).
-            - ``stderr`` (str): captured standard error (truncated at 64 KB).
-            - ``exit_code`` (int): process exit code.
-            - ``timed_out`` (bool): always ``False`` for a returned result; a
-              timeout raises :class:`CommandTimeoutError` instead.
-
-        Raises:
-            ValueError: If the command matches a dangerous pattern.
-            FileNotFoundError: If *cwd* is specified but does not exist.
-            CommandTimeoutError: If the command exceeds *timeout*.  Its
-                ``stdout`` / ``stderr`` hold whatever was written before the
-                kill.
-        """
-        # Validate safety
-        validate_command(command)
+        """Instance implementation of :meth:`execute`."""
+        self._instance_validate(command)
 
         # Validate cwd
         if cwd is not None:
@@ -968,8 +971,6 @@ class BashTool:
             stderr=subprocess.PIPE,
             text=True,
             cwd=cwd,
-            # Own session ⇒ own process group ⇒ the timeout can kill the
-            # command's whole tree instead of only the shell (#190).
             start_new_session=os.name == "posix",
         )
         try:
@@ -977,16 +978,8 @@ class BashTool:
         except subprocess.TimeoutExpired:
             _kill_process_tree(proc)
             try:
-                # Reap the killed tree and collect what it wrote.  A
-                # descendant that left the session (setsid) keeps the pipe
-                # open and cannot be killed by the group signal, so bound
-                # this wait tightly instead of stalling for seconds (#10).
                 stdout, stderr = proc.communicate(timeout=1)
             except subprocess.TimeoutExpired as exc:
-                # Keep whatever was captured before the deadline instead of
-                # discarding output the caller needs (#188).  In text mode
-                # the timeout path still hands the captured chunks back as
-                # bytes, so decode rather than dropping them (#10).
                 stdout = _as_text(exc.stdout)
                 stderr = _as_text(exc.stderr)
             raise CommandTimeoutError(command, timeout, stdout or "", stderr or "") from None
@@ -997,3 +990,73 @@ class BashTool:
             "exit_code": proc.returncode,
             "timed_out": False,
         }
+
+    # -- Hybrid descriptor so ``BashTool.execute("ls")`` (class-level,
+    # backward compat) and ``BashTool(unsafe=True).execute("ls")``
+    # (instance-level) both work.  ToolRegistry instantiates the class
+    # and reads the instance attribute, so the instance path is the one
+    # used in production.
+    class _ExecuteDescriptor:
+        def __get__(self, instance, owner):
+            if instance is None:
+                # Class-level: ``BashTool.execute("ls")``
+                def wrapper(command: str, timeout: int = 120, cwd: str | None = None) -> dict:
+                    validate_command(command)
+                    if cwd is not None:
+                        cwd_path = Path(cwd)
+                        if not cwd_path.is_dir():
+                            raise FileNotFoundError(f"Working directory does not exist: {cwd}")
+                    proc = subprocess.Popen(
+                        command,
+                        shell=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        cwd=cwd,
+                        start_new_session=os.name == "posix",
+                    )
+                    try:
+                        stdout, stderr = proc.communicate(timeout=timeout)
+                    except subprocess.TimeoutExpired:
+                        _kill_process_tree(proc)
+                        try:
+                            stdout, stderr = proc.communicate(timeout=1)
+                        except subprocess.TimeoutExpired as exc:
+                            stdout = _as_text(exc.stdout)
+                            stderr = _as_text(exc.stderr)
+                        raise CommandTimeoutError(
+                            command, timeout, stdout or "", stderr or ""
+                        ) from None
+                    return {
+                        "stdout": truncate(stdout or ""),
+                        "stderr": truncate(stderr or ""),
+                        "exit_code": proc.returncode,
+                        "timed_out": False,
+                    }
+
+                return wrapper
+            else:
+                # Instance-level: ``BashTool(unsafe=True).execute("ls")``
+                def wrapper(command: str, timeout: int = 120, cwd: str | None = None) -> dict:
+                    return instance._execute_impl(command, timeout, cwd)
+
+                return wrapper
+
+    execute = _ExecuteDescriptor()  # type: ignore[assignment]
+
+    class _ValidateDescriptor:
+        def __get__(self, instance, owner):
+            if instance is None:
+
+                def wrapper(command: str) -> None:
+                    return validate_command(command)
+
+                return wrapper
+            else:
+
+                def wrapper(command: str) -> None:
+                    return instance._instance_validate(command)
+
+                return wrapper
+
+    validate_command = _ValidateDescriptor()  # type: ignore[assignment]

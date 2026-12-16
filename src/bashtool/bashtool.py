@@ -34,8 +34,6 @@ import sys
 import time
 from pathlib import Path
 
-__version__ = "0.3.3"
-
 _UNSAFE_WARNED = False
 
 

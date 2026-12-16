@@ -6,12 +6,13 @@ Re-export facade.  When this repo is mounted as a git submodule (e.g. at
     from _vendor.bashtool import BashTool
 """
 
+__version__ = "0.3.3"
+
 from .bashtool import (
     DANGER_PATTERNS,
     MAX_OUTPUT_BYTES,
     BashTool,
     CommandTimeoutError,
-    __version__,
     truncate,
     validate_command,
 )

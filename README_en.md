@@ -89,7 +89,42 @@ validate_command("rm -rf /")         # raises ValueError
 validate_command("sudo apt update")  # raises ValueError
 ```
 
+### Instance-level unsafe control
+
+By default `BashTool` enforces the deny-list. You can disable it per-instance
+or via environment:
+
+```python
+from bashtool import BashTool
+
+BashTool().execute("rm -rf /")              # blocked (default: env not set → enforce)
+BashTool(unsafe=True).execute("rm -rf /")   # allowed (instance override)
+BashTool(unsafe=False).execute("rm -rf /")  # blocked (even if env says unsafe)
+```
+
+Or via environment for audited operator use:
+
+```sh
+BASHTOOL_UNSAFE=1 python your_script.py   # disables deny-list for the process
+```
+
+Resolution order: explicit `unsafe` argument wins; when `unsafe=None` (default)
+the `BASHTOOL_UNSAFE` env var is consulted (`"1"`/`"true"`/other truthy → unsafe;
+`""`/`"0"`/`"false"`/unset → safe). `unsafe=None` + env unset → deny-list enforced.
+
 ## API
+
+### `BashTool(unsafe=None)`
+
+Create a tool instance. `unsafe` controls the deny-list:
+
+- `None` (default) — follow `BASHTOOL_UNSAFE` env var
+- `True` — disable deny-list for this instance
+- `False` — enforce deny-list even if env is unsafe
+
+```python
+tool = BashTool(unsafe=True)  # use in toolregistry-hub via tools.yaml kwargs: {unsafe: true}
+```
 
 ### `BashTool.execute(command, timeout=120, cwd=None) -> dict`
 

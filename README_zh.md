@@ -94,7 +94,39 @@ validate_command("rm -rf /")         # 抛出 ValueError
 BASHTOOL_UNSAFE=1 python your_script.py
 ```
 
+### 实例级 unsafe 控制
+
+默认 `BashTool` 会强制走 deny-list。你可以按实例或按环境禁用它：
+
+```python
+from bashtool import BashTool
+
+BashTool().execute("rm -rf /")              # 拦截（默认：env 未设 → 强制校验）
+BashTool(unsafe=True).execute("rm -rf /")   # 放行（实例覆盖）
+BashTool(unsafe=False).execute("rm -rf /")  # 拦截（即使 env 设为 unsafe）
+```
+
+或通过环境变量（整进程生效，适用于已审计的操作员场景）：
+
+```sh
+BASHTOOL_UNSAFE=1 python your_script.py   # 该进程禁用 deny-list
+```
+
+解析顺序：显式 `unsafe` 参数优先；当 `unsafe=None`（默认）时查 `BASHTOOL_UNSAFE` 环境变量（`"1"`/`"true"`/其他 truthy → unsafe；`""`/`"0"`/`"false"`/未设 → 安全）。`unsafe=None` + env 未设 → 强制校验。
+
 ## API
+
+### `BashTool(unsafe=None)`
+
+创建工具实例。`unsafe` 控制 deny-list：
+
+- `None`（默认）——遵循 `BASHTOOL_UNSAFE` 环境变量
+- `True` — 该实例禁用 deny-list
+- `False` — 即使 env 为 unsafe 也强制校验
+
+```python
+tool = BashTool(unsafe=True)  # 在 toolregistry-hub 中通过 tools.yaml kwargs: {unsafe: true} 传入
+```
 
 ### `BashTool.execute(command, timeout=120, cwd=None) -> dict`
 

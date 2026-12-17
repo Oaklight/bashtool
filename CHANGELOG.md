@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-17
+
+### Added
+
+- Thin optional server layer (`bashtool[server]`): `src/bashtool/server.py`
+  exposes `BashTool` over OpenAPI/MCP via `toolregistry-server`, with
+  `BashToolServer`, `create_registry`, `BashToolApp`, and the `bashtool-server`
+  CLI. Core keeps `dependencies = []`; server deps remain opt-in.
+- Docker image build/publish workflow (GHCR `oaklight/bashtool`) and
+  `Dockerfile` running the standalone server with `[server]` installed.
+- Instance-level `BashTool(unsafe=True|False|None)` control and per-instance
+  warn-once for the deny-list override.
+
+### Changed
+
+- `__version__` moved to `src/bashtool/__init__.py`.
+
 ## [0.3.3] - 2026-10-22
 
 ### Fixed

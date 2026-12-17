@@ -6,7 +6,7 @@ Re-export facade.  When this repo is mounted as a git submodule (e.g. at
     from _vendor.bashtool import BashTool
 """
 
-__version__ = "0.3.3"
+__version__ = "0.4.0"
 
 from .bashtool import (
     DANGER_PATTERNS,

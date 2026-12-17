@@ -127,7 +127,7 @@ if HAS_SERVER:
         )
         parser.add_argument(
             "--transport",
-            choices=["openapi", "mcp", "sse", "streamable-http"],
+            choices=["openapi", "mcp", "sse", "streamable-http", "gateway"],
             default="openapi",
             help="Transport to serve (default: openapi)",
         )
@@ -137,26 +137,14 @@ if HAS_SERVER:
         unsafe: bool | None = True if args.unsafe else None
 
         app = BashToolApp(unsafe=unsafe)
-        # Map transport to adapter — thin wrapper over App.serve
-        # toolregistry-server's App.serve handles openapi/mcp via adapter_cls
         if args.transport == "openapi":
-            from toolregistry_server.adapters import OpenAPIAdapter
-
-            app.serve(OpenAPIAdapter, host=args.host, port=args.port)
-        elif args.transport in ("mcp", "sse"):
-            try:
-                from toolregistry_server.adapters import MCPAdapter
-            except ImportError:
-                print("MCP transport requires 'pip install bashtool[server_mcp]'", file=sys.stderr)
-                sys.exit(1)
-            app.serve(MCPAdapter, host=args.host, port=args.port, transport="sse")
-        elif args.transport == "streamable-http":
-            try:
-                from toolregistry_server.adapters import MCPAdapter
-            except ImportError:
-                print("MCP transport requires 'pip install bashtool[server_mcp]'", file=sys.stderr)
-                sys.exit(1)
-            app.serve(MCPAdapter, host=args.host, port=args.port, transport="streamable-http")
+            app.serve_openapi(host=args.host, port=args.port)
+        elif args.transport == "mcp":
+            app.serve_mcp(transport="stdio")
+        elif args.transport in ("sse", "streamable-http"):
+            app.serve_mcp(host=args.host, port=args.port, transport=args.transport)
+        elif args.transport == "gateway":
+            app.serve_gateway(host=args.host, port=args.port)
         else:
             parser.error(f"unknown transport: {args.transport}")
 

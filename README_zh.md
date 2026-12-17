@@ -7,6 +7,7 @@
   <a href="https://test.pypi.org/project/bashtool/"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Ftest.pypi.org%2Fpypi%2Fbashtool%2Fjson&query=%24.info.version&label=TestPyPI&color=blue" alt="TestPyPI"></a>
   <a href="https://github.com/Oaklight/bashtool/releases/latest"><img src="https://img.shields.io/github/v/release/Oaklight/bashtool?color=green" alt="Release"></a>
   <a href="https://github.com/Oaklight/bashtool/actions/workflows/ci.yml"><img src="https://github.com/Oaklight/bashtool/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://hub.docker.com/r/oaklight/bashtool"><img src="https://img.shields.io/docker/v/oaklight/bashtool?label=docker&color=green" alt="Docker"></a>
 </p>
 
 <p align="center">
@@ -240,21 +241,37 @@ registry = create_registry(
     allowed_commands=["echo", "git"],
 )
 app = BashToolApp(unsafe=True, allow_shell=False)
-app.serve(transport="openapi", host="127.0.0.1", port=8000)
+app.serve_openapi(host="127.0.0.1", port=8000)
 ```
 
 核心保持 `dependencies=[]`；服务端依赖仅在 `bashtool[server]` 下。
+
+### Docker
+
+Docker Hub 镜像：[`oaklight/bashtool`](https://hub.docker.com/r/oaklight/bashtool)。
+
+`docker/` 目录包含 `Dockerfile`、在单个 Caddy 网关后同时运行 OpenAPI、
+MCP streamable HTTP 和 MCP SSE 的 `compose.yaml`（管理面板使用 basic auth），
+以及 `.env.sample`：
+
+```sh
+cd docker
+cp .env.sample .env   # 设置 API_BEARER_TOKEN；替换 Caddyfile 中的 bcrypt 哈希
+docker compose up -d
+```
+
+入口路径、直接 `docker run` 命令和安全说明见
+[docker/README_zh.md](docker/README_zh.md)。
 
 ## 开发
 
 ```sh
 pip install -e ".[dev]"
-pytest                           # 核心测试（204 项，无需 server 依赖）
-pip install -e ".[server]"       # + 服务端冒烟测试
-pytest tests/test_server.py      # 服务端暴露
+pytest tests/ -q                 # 278 项测试；未安装 server 依赖时服务端测试跳过
+pip install -e ".[server]"       # 启用服务端测试
 ```
 
-通过 `v*` 标签由 `release.yml` 工作流发布：校验版本、打标签、构建、发布到 PyPI、创建 GitHub Release。
+通过 `release.yml` 工作流按标签 (`v*`) 发布：校验版本、打标签、构建、发布到 PyPI、发布 Docker Hub 镜像、创建 GitHub Release。触发版本与 `__version__` 不一致时，工作流会取消本次运行。
 
 ## 更新日志
 

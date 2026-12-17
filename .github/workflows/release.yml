@@ -13,30 +13,46 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - name: Check branch
+      - name: Verify version matches __version__ (cancel on mismatch)
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ "${{ github.ref }}" != "refs/heads/master" ]; then
             echo "::error::must be on master"
+            gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || true
             exit 1
           fi
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - name: Verify version and tag
+          ver_of() { sed -n 's/^__version__ = "\(.*\)"/\1/p'; }
+          CUR=$(ver_of < src/bashtool/__init__.py)
+          echo "trigger version: $INPUT_VERSION / __version__: $CUR"
+          if [ "$CUR" != "$INPUT_VERSION" ]; then
+            echo "::error::version mismatch: trigger=$INPUT_VERSION __version__=$CUR — cancelling"
+            gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || true
+            exit 1
+          fi
+      - name: Verify tag content and create tag
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION="${{ inputs.version }}"
+          VERSION="$INPUT_VERSION"
           TAG="v${VERSION}"
-          CUR=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/bashtool/__init__.py)
-          if [ "$CUR" != "$VERSION" ]; then
-            echo "::error::version mismatch: src/bashtool/__init__.py has $CUR, input is $VERSION"
-            exit 1
-          fi
+          ver_of() { sed -n 's/^__version__ = "\(.*\)"/\1/p'; }
           if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            echo "tag $TAG exists, back-release mode"
+            TAG_VER=$(git show "$TAG:src/bashtool/__init__.py" 2>/dev/null | ver_of)
+            echo "existing tag $TAG has __version__=$TAG_VER"
+            if [ "$TAG_VER" != "$VERSION" ]; then
+              echo "::error::tag $TAG has __version__=$TAG_VER, expected $VERSION — cancelling"
+              gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || true
+              exit 1
+            fi
+            echo "tag exists and matches, back-release mode"
           else
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -66,29 +82,34 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "v${{ inputs.version }}" dist/* --title "v${{ inputs.version }}" --generate-notes
+        run: |
+          if gh release view "v${{ inputs.version }}" >/dev/null 2>&1; then
+            echo "release v${{ inputs.version }} already exists"
+          else
+            gh release create "v${{ inputs.version }}" dist/* --title "v${{ inputs.version }}" --generate-notes --latest
+          fi
 
   docker-publish:
     needs: build-publish
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v6
         with:
           ref: "v${{ inputs.version }}"
+      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
           context: .
+          file: docker/Dockerfile
           push: true
           tags: |
-            ghcr.io/oaklight/bashtool:${{ inputs.version }}
-            ghcr.io/oaklight/bashtool:latest
+            oaklight/bashtool:${{ inputs.version }}
+            oaklight/bashtool:latest
           platforms: linux/amd64,linux/arm64

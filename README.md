@@ -7,6 +7,7 @@
   <a href="https://test.pypi.org/project/bashtool/"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Ftest.pypi.org%2Fpypi%2Fbashtool%2Fjson&query=%24.info.version&label=TestPyPI&color=blue" alt="TestPyPI"></a>
   <a href="https://github.com/Oaklight/bashtool/releases/latest"><img src="https://img.shields.io/github/v/release/Oaklight/bashtool?color=green" alt="Release"></a>
   <a href="https://github.com/Oaklight/bashtool/actions/workflows/ci.yml"><img src="https://github.com/Oaklight/bashtool/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://hub.docker.com/r/oaklight/bashtool"><img src="https://img.shields.io/docker/v/oaklight/bashtool?label=docker&color=green" alt="Docker"></a>
 </p>
 
 <p align="center">
@@ -248,21 +249,37 @@ registry = create_registry(
     allowed_commands=["echo", "git"],
 )
 app = BashToolApp(unsafe=True, allow_shell=False)
-app.serve(transport="openapi", host="127.0.0.1", port=8000)
+app.serve_openapi(host="127.0.0.1", port=8000)
 ```
 
 Core stays `dependencies=[]`; server deps are only under `bashtool[server]`.
+
+### Docker
+
+Docker Hub image: [`oaklight/bashtool`](https://hub.docker.com/r/oaklight/bashtool).
+
+The `docker/` directory contains the `Dockerfile`, a `compose.yaml` that runs
+OpenAPI, MCP streamable HTTP, and MCP SSE behind one Caddy gateway (with basic
+auth on the admin panels), and `.env.sample`:
+
+```sh
+cd docker
+cp .env.sample .env   # set API_BEARER_TOKEN; replace the bcrypt hash in Caddyfile
+docker compose up -d
+```
+
+See [docker/README_en.md](docker/README_en.md) for endpoints, direct
+`docker run` commands, and security notes.
 
 ## Development
 
 ```sh
 pip install -e ".[dev]"
-pytest                           # core tests (204 tests, no server deps)
-pip install -e ".[server]"       # + server smoke test
-pytest tests/test_server.py      # server exposure
+pytest tests/ -q                 # 278 tests; server tests skip without server deps
+pip install -e ".[server]"       # enable the server tests
 ```
 
-Release is by tag (`v*`) through the `release.yml` workflow: verify version, tag, build, publish to PyPI, create a GitHub release.
+Release is by tag (`v*`) through the `release.yml` workflow: verify version, tag, build, publish to PyPI, publish the Docker Hub image, create a GitHub release. The workflow cancels the run when the trigger version does not match `__version__`.
 
 ## Changelog
 

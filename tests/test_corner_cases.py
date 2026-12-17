@@ -398,3 +398,19 @@ class TestServerLayerCornerCases:
         app = _server.create_app(allow_shell=False)
         registry = app.prepare_registry()
         assert "bash-execute" in set(registry.list_tools())
+
+    def test_admin_port_enables_admin_panel(self, _server, monkeypatch):
+        calls = []
+
+        class FakeRegistry:
+            def enable_logging(self):
+                calls.append(("logging",))
+
+            def enable_admin(self, **kwargs):
+                calls.append(("admin", kwargs))
+
+        monkeypatch.setattr(_server, "create_registry", lambda **kw: FakeRegistry())
+        app = _server.BashToolApp(admin_port=8123)
+        app.prepare_registry(host="0.0.0.0")
+        assert ("logging",) in calls
+        assert ("admin", {"host": "0.0.0.0", "port": 8123}) in calls

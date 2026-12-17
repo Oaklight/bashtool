@@ -12,20 +12,29 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - run: |
-          if [ "${{ github.ref }}" != "refs/heads/master" ]; then echo "::error::must be on master"; exit 1; fi
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - name: Verify version matches input
+      - name: Verify version matches __version__ (cancel on mismatch)
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION="${{ inputs.version }}"
-          CUR=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/bashtool/__init__.py)
-          [ "$CUR" = "$VERSION" ] || { echo "::error::version mismatch: $CUR != $VERSION"; exit 1; }
+          if [ "${{ github.ref }}" != "refs/heads/master" ]; then
+            echo "::error::must be on master"
+            gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || true
+            exit 1
+          fi
+          ver_of() { sed -n 's/^__version__ = "\(.*\)"/\1/p'; }
+          CUR=$(ver_of < src/bashtool/__init__.py)
+          echo "trigger version: $INPUT_VERSION / __version__: $CUR"
+          if [ "$CUR" != "$INPUT_VERSION" ]; then
+            echo "::error::version mismatch: trigger=$INPUT_VERSION __version__=$CUR — cancelling"
+            gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" || true
+            exit 1
+          fi
 
   build-publish:
     needs: prepare

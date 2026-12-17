@@ -50,7 +50,6 @@ jobs:
     permissions:
       id-token: write
       contents: write
-    environment: pypi
     steps:
       - uses: actions/checkout@v6
         with:

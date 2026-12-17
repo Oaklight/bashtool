@@ -93,27 +93,89 @@ if HAS_SERVER:
         ) -> BashResult:
             return super()._execute_impl(command, timeout, cwd)
 
-    def create_registry(*, unsafe: bool | None = None):
+        @tool_metadata(  # type: ignore[misc]
+            defer=True,
+            tags={ToolTag.DESTRUCTIVE, ToolTag.PRIVILEGED},
+            read_only_hint=False,
+            destructive_hint=True,
+            idempotent_hint=False,
+            open_world_hint=True,
+            title="Execute Structured Command",
+            extra={
+                "output_schema": {
+                    "type": "object",
+                    "properties": {
+                        "stdout": {"type": "string"},
+                        "stderr": {"type": "string"},
+                        "exit_code": {"type": "integer"},
+                        "timed_out": {"type": "boolean"},
+                    },
+                    "additionalProperties": True,
+                }
+            },
+        )
+        def execute_command(  # type: ignore[override]
+            self,
+            argv: list[str],
+            timeout: int = 120,
+            cwd: str | None = None,
+        ) -> BashResult:
+            return super()._execute_command_impl(argv, timeout, cwd)
+
+    def create_registry(
+        *,
+        unsafe: bool | None = None,
+        allow_shell: bool = True,
+        allow_unsafe_shell: bool = True,
+        allowed_commands: list[str] | None = None,
+    ):
         """Create a :class:`ToolRegistry` with the bashtool exposed."""
         from toolregistry import ToolRegistry
 
         registry = ToolRegistry()
-        # Pass ``unsafe`` through to the tool instance; ``None`` follows env.
+        # Pass settings through to the tool instance; ``unsafe=None`` follows env.
         # Namespace ``bash`` keeps tool name ``bash-execute`` consistent with Hub.
-        registry.register(BashToolServer(unsafe=unsafe), namespace="bash")
+        registry.register(
+            BashToolServer(
+                unsafe=unsafe,
+                allow_shell=allow_shell,
+                allow_unsafe_shell=allow_unsafe_shell,
+                allowed_commands=allowed_commands,
+            ),
+            namespace="bash",
+        )
         return registry
 
     class BashToolApp(App):
         """Standalone server app for bashtool."""
 
-        def __init__(self, *, unsafe: bool | None = None, **kwargs):
+        def __init__(
+            self,
+            *,
+            unsafe: bool | None = None,
+            allow_shell: bool = True,
+            allow_unsafe_shell: bool = True,
+            allowed_commands: list[str] | None = None,
+            **kwargs,
+        ):
             super().__init__(identity=IDENTITY, **kwargs)
             self._unsafe = unsafe
+            self._allow_shell = allow_shell
+            self._allow_unsafe_shell = allow_unsafe_shell
+            self._allowed_commands = allowed_commands
 
         def prepare_registry(self, **kwargs):  # type: ignore[override]
-            # ``unsafe`` can come from CLI or from kwargs
+            # Settings can come from CLI or from kwargs.
             unsafe = kwargs.pop("unsafe", self._unsafe)
-            return create_registry(unsafe=unsafe)
+            allow_shell = kwargs.pop("allow_shell", self._allow_shell)
+            allow_unsafe_shell = kwargs.pop("allow_unsafe_shell", self._allow_unsafe_shell)
+            allowed_commands = kwargs.pop("allowed_commands", self._allowed_commands)
+            return create_registry(
+                unsafe=unsafe,
+                allow_shell=allow_shell,
+                allow_unsafe_shell=allow_unsafe_shell,
+                allowed_commands=allowed_commands,
+            )
 
     def main(argv: list[str] | None = None) -> None:
         """CLI entry point for ``bashtool-server``."""
@@ -126,6 +188,24 @@ if HAS_SERVER:
             "--unsafe", action="store_true", help="Disable deny-list (same as BASHTOOL_UNSAFE=1)"
         )
         parser.add_argument(
+            "--no-shell",
+            dest="allow_shell",
+            action="store_false",
+            help="Refuse raw shell calls (execute); structured execute_command stays available",
+        )
+        parser.add_argument(
+            "--no-unsafe-shell",
+            dest="allow_unsafe_shell",
+            action="store_false",
+            help="Refuse calls that would run with unsafe mode enabled",
+        )
+        parser.add_argument(
+            "--allowed-command",
+            dest="allowed_commands",
+            action="append",
+            help="Executable name allowed for execute_command (repeatable; replaces default list)",
+        )
+        parser.add_argument(
             "--transport",
             choices=["openapi", "mcp", "sse", "streamable-http", "gateway"],
             default="openapi",
@@ -136,7 +216,12 @@ if HAS_SERVER:
         # ``unsafe`` CLI flag takes precedence
         unsafe: bool | None = True if args.unsafe else None
 
-        app = BashToolApp(unsafe=unsafe)
+        app = BashToolApp(
+            unsafe=unsafe,
+            allow_shell=args.allow_shell,
+            allow_unsafe_shell=args.allow_unsafe_shell,
+            allowed_commands=args.allowed_commands,
+        )
         if args.transport == "openapi":
             app.serve_openapi(host=args.host, port=args.port)
         elif args.transport == "mcp":

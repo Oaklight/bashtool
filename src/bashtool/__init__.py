@@ -10,8 +10,10 @@ __version__ = "0.4.0"
 
 from .bashtool import (
     DANGER_PATTERNS,
+    DEFAULT_ALLOWED_COMMANDS,
     MAX_OUTPUT_BYTES,
     BashTool,
+    CommandNotAllowedError,
     CommandTimeoutError,
     truncate,
     validate_command,
@@ -19,8 +21,10 @@ from .bashtool import (
 
 __all__ = [
     "DANGER_PATTERNS",
+    "DEFAULT_ALLOWED_COMMANDS",
     "MAX_OUTPUT_BYTES",
     "BashTool",
+    "CommandNotAllowedError",
     "CommandTimeoutError",
     "__version__",
     "truncate",

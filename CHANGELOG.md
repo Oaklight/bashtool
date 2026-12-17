@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Bounded output capture: stdout/stderr are drained by daemon reader threads and
+  capped at `MAX_OUTPUT_BYTES + 1` bytes per stream while reading, so large
+  output no longer buffers fully in memory before truncation.
+- Structured argv tier `BashTool.execute_command(argv, timeout=120, cwd=None)`:
+  runs with `shell=False` behind an executable allowlist
+  (`DEFAULT_ALLOWED_COMMANDS`, override with `allowed_commands=...`). The
+  deny-list still applies unless unsafe mode is enabled.
+- Call-time capability gates on `BashTool`: `allow_shell=False` refuses raw
+  shell calls while keeping `execute_command`; `allow_unsafe_shell=False`
+  refuses calls that would run in unsafe mode. Refusals raise
+  `CommandNotAllowedError` (`PermissionError`) while the tool stays registered.
+- Server layer exposes `bash-execute_command` and passes `allow_shell`,
+  `allow_unsafe_shell`, and `allowed_commands` from `create_registry` /
+  `BashToolApp`; CLI adds `--no-shell`, `--no-unsafe-shell`, and repeatable
+  `--allowed-command`.
+
 ## [0.4.0] - 2026-12-17
 
 ### Added

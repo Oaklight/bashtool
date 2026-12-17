@@ -119,16 +119,25 @@ BASHTOOL_UNSAFE=1 python your_script.py   # 该进程禁用 deny-list
 
 ## API
 
-### `BashTool(unsafe=None)`
+### `BashTool(unsafe=None, *, allow_shell=True, allow_unsafe_shell=True, allowed_commands=None)`
 
-创建工具实例。`unsafe` 控制 deny-list：
+创建工具实例。
 
-- `None`（默认）——遵循 `BASHTOOL_UNSAFE` 环境变量
-- `True` — 该实例禁用 deny-list
-- `False` — 即使 env 为 unsafe 也强制校验
+- `unsafe`：`None`（默认）——遵循 `BASHTOOL_UNSAFE`；`True` ——该实例禁用
+  deny-list；`False` ——即使 env 为 unsafe 也强制校验。
+- `allow_shell`：为 `False` 时，原始 shell 调用（`execute`）抛出
+  `CommandNotAllowedError`；结构化 `execute_command` 仍可用。
+- `allow_unsafe_shell`：为 `False` 时，任何会在 unsafe 模式下运行的调用
+  都抛出 `CommandNotAllowedError`。
+- `allowed_commands`：`execute_command` 的可执行文件白名单；默认为
+  `DEFAULT_ALLOWED_COMMANDS`。
+
+这些是调用时能力门控：工具仍保持注册和暴露，被拒绝的调用会带原因抛出
+`CommandNotAllowedError`。
 
 ```python
 tool = BashTool(unsafe=True)  # 在 toolregistry-hub 中通过 tools.yaml kwargs: {unsafe: true} 传入
+structured = BashTool(allow_shell=False, allowed_commands=["git", "rg"])
 ```
 
 ### `BashTool.execute(command, timeout=120, cwd=None) -> dict`
@@ -150,9 +159,37 @@ except CommandTimeoutError as exc:
     print(exc.stdout, exc.exit_code, exc.to_dict())
 ```
 
+### `BashTool.execute_command(argv, timeout=120, cwd=None) -> dict`
+
+结构化 argv 层：检查可执行文件 basename 是否在白名单内，并检查拼接后的
+命令是否通过 deny-list（unsafe 模式除外），然后以
+`subprocess.Popen(argv, shell=False)` 执行。返回与 `execute` 相同结构的结果
+字典。
+
+`argv[0]` 不在白名单抛 `CommandNotAllowedError`，传入字符串或非字符串参数
+抛 `TypeError`，空序列或命中拒绝模式抛 `ValueError`，`cwd` 不存在抛
+`FileNotFoundError`，超时抛 `CommandTimeoutError`。
+
+```python
+tool = BashTool(allowed_commands=["echo", "printf"])
+tool.execute_command(["echo", "a; echo b"])  # 字面量；不经过 shell
+```
+
+两层都在读取时持续排空 stdout/stderr，每个流最多保留 `MAX_OUTPUT_BYTES + 1`
+字节，因此命令输出数 MB 也不会耗尽内存。
+
 ### `CommandTimeoutError`
 
 继承 `TimeoutError`；字段：`command`、`timeout`、`stdout`、`stderr`、`exit_code`（`-1`）、`timed_out`（`True`）及 `to_dict()`。
+
+### `CommandNotAllowedError`
+
+被 `allow_shell=False`、`allow_unsafe_shell=False` 或 `execute_command`
+白名单拒绝时抛出，继承 `PermissionError`。
+
+### `DEFAULT_ALLOWED_COMMANDS`
+
+`execute_command` 默认接受的可执行文件名集合（`frozenset[str]`）。
 
 ### `validate_command(command) -> None`
 
@@ -187,6 +224,8 @@ pip install bashtool[server]
 bashtool-server --help
 bashtool-server --port 8000 --transport openapi          # REST
 bashtool-server --port 8000 --transport sse --unsafe     # MCP via SSE，且禁用 deny-list
+bashtool-server --no-shell --allowed-command echo        # 仅保留结构化层
+bashtool-server --no-unsafe-shell                        # 拒绝 unsafe 模式调用
 ```
 
 或以编程方式：
@@ -194,8 +233,13 @@ bashtool-server --port 8000 --transport sse --unsafe     # MCP via SSE，且禁�
 ```python
 from bashtool.server import create_registry, BashToolApp
 
-registry = create_registry(unsafe=True)
-app = BashToolApp(unsafe=True)
+registry = create_registry(
+    unsafe=True,
+    allow_shell=False,
+    allow_unsafe_shell=False,
+    allowed_commands=["echo", "git"],
+)
+app = BashToolApp(unsafe=True, allow_shell=False)
 app.serve(transport="openapi", host="127.0.0.1", port=8000)
 ```
 
@@ -205,7 +249,7 @@ app.serve(transport="openapi", host="127.0.0.1", port=8000)
 
 ```sh
 pip install -e ".[dev]"
-pytest                           # 核心测试（184 项，无需 server 依赖）
+pytest                           # 核心测试（204 项，无需 server 依赖）
 pip install -e ".[server]"       # + 服务端冒烟测试
 pytest tests/test_server.py      # 服务端暴露
 ```

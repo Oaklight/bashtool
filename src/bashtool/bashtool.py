@@ -31,7 +31,9 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 _UNSAFE_WARNED = False
@@ -56,8 +58,55 @@ def _is_unsafe_mode() -> bool:
     return enabled
 
 
+class CommandNotAllowedError(PermissionError):
+    """Raised when a call is refused by a capability gate or allowlist."""
+
+
 # Maximum bytes kept for stdout / stderr to prevent memory exhaustion.
 MAX_OUTPUT_BYTES = 65_536  # 64 KB
+
+#: Default allowlist for the structured ``execute_command(argv)`` tier.
+#: Pass ``allowed_commands`` explicitly to widen or narrow it.
+DEFAULT_ALLOWED_COMMANDS: frozenset[str] = frozenset(
+    {
+        "basename",
+        "cat",
+        "cut",
+        "date",
+        "dirname",
+        "echo",
+        "env",
+        "false",
+        "find",
+        "git",
+        "grep",
+        "head",
+        "ls",
+        "printf",
+        "pwd",
+        "rg",
+        "sort",
+        "tail",
+        "test",
+        "tr",
+        "true",
+        "uname",
+        "uniq",
+        "wc",
+        "which",
+    }
+)
+
+
+def _normalize_executable(value: str) -> str:
+    """Normalise an executable name for allowlist comparison."""
+    name = os.path.basename(value)
+    if os.name == "nt":
+        name = name.lower()
+        if name.endswith(".exe"):
+            name = name[:-4]
+    return name
+
 
 # ---------------------------------------------------------------------------
 # Danger-pattern deny list
@@ -918,6 +967,141 @@ def _kill_process_tree(proc: subprocess.Popen, grace: float = 0.5) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Bounded capture and process execution
+# ---------------------------------------------------------------------------
+
+
+def _stream_reader(stream, limit: int, sink: dict[str, bytearray], key: str) -> None:
+    """Drain *stream* into ``sink[key]`` keeping at most *limit* bytes."""
+    buf = sink[key]
+    read = getattr(stream, "read1", stream.read)
+    try:
+        while True:
+            chunk = read(8192)
+            if not chunk:
+                break
+            if isinstance(chunk, str):
+                chunk = chunk.encode("utf-8", errors="replace")
+            remaining = limit - len(buf)
+            if remaining > 0:
+                buf.extend(chunk[:remaining])
+    except (OSError, ValueError):
+        pass
+    finally:
+        with contextlib.suppress(Exception):
+            stream.close()
+
+
+def _communicate_bounded(
+    proc: subprocess.Popen,
+    timeout: int,
+    max_bytes: int,
+) -> tuple[bytes, bytes, bool]:
+    """Wait for *proc* while draining stdout/stderr with a byte cap.
+
+    Returns ``(stdout_bytes, stderr_bytes, timed_out)``.  At most
+    ``max_bytes + 1`` bytes are buffered per stream; the extra byte lets
+    :func:`truncate` detect that output was clipped.  Reader threads are
+    daemon threads so an escaped descendant holding a pipe open cannot
+    stall the caller.
+    """
+    limit = max_bytes + 1
+    sink: dict[str, bytearray] = {
+        "stdout": bytearray(),
+        "stderr": bytearray(),
+    }
+    threads: list[threading.Thread] = []
+    for key, stream in (("stdout", proc.stdout), ("stderr", proc.stderr)):
+        if stream is None:
+            continue
+        thread = threading.Thread(
+            target=_stream_reader,
+            args=(stream, limit, sink, key),
+            daemon=True,
+        )
+        thread.start()
+        threads.append(thread)
+
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_process_tree(proc)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=1.0)
+
+    deadline = time.monotonic() + 1.0
+    for thread in threads:
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+
+    return bytes(sink["stdout"]), bytes(sink["stderr"]), timed_out
+
+
+def _validate_cwd(cwd: str | None) -> None:
+    """Raise ``FileNotFoundError`` unless *cwd* is an existing directory."""
+    if cwd is None:
+        return
+    if not Path(cwd).is_dir():
+        raise FileNotFoundError(f"Working directory does not exist: {cwd}")
+
+
+def _run_process(
+    command: str | Sequence[str],
+    *,
+    shell: bool,
+    timeout: int,
+    cwd: str | None,
+    max_bytes: int = MAX_OUTPUT_BYTES,
+) -> dict:
+    """Run *command* and return the standard structured result."""
+    _validate_cwd(cwd)
+    label = command if isinstance(command, str) else shlex.join(list(command))
+    proc = subprocess.Popen(
+        command,
+        shell=shell,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        # Own session ⇒ own process group ⇒ timeout kills the whole tree.
+        start_new_session=os.name == "posix",
+    )
+    stdout_raw, stderr_raw, timed_out = _communicate_bounded(proc, timeout, max_bytes)
+    stdout = _as_text(stdout_raw)
+    stderr = _as_text(stderr_raw)
+    if timed_out:
+        raise CommandTimeoutError(label, timeout, stdout, stderr)
+    return {
+        "stdout": truncate(stdout, max_bytes),
+        "stderr": truncate(stderr, max_bytes),
+        "exit_code": proc.returncode,
+        "timed_out": False,
+    }
+
+
+def _normalize_argv(argv: Sequence[str]) -> list[str]:
+    """Validate and coerce an argv sequence to a list of strings."""
+    if isinstance(argv, (str, bytes)):
+        raise TypeError("execute_command expects a sequence of arguments, not a string")
+    tokens = list(argv)
+    if not tokens:
+        raise ValueError("execute_command requires a non-empty argument sequence")
+    if not all(isinstance(token, str) for token in tokens):
+        raise TypeError("all arguments must be strings")
+    return tokens
+
+
+def _check_allowlist(argv: list[str], allowed_commands: Iterable[str]) -> None:
+    """Raise when ``argv[0]`` is not in *allowed_commands*."""
+    executable = _normalize_executable(argv[0])
+    allowed = {_normalize_executable(item) for item in allowed_commands}
+    if executable not in allowed:
+        raise CommandNotAllowedError(
+            f"Executable {executable!r} is not in the allowed commands list"
+        )
+
+
+# ---------------------------------------------------------------------------
 # BashTool
 # ---------------------------------------------------------------------------
 
@@ -925,26 +1109,62 @@ def _kill_process_tree(proc: subprocess.Popen, grace: float = 0.5) -> None:
 class BashTool:
     """Shell command execution with built-in safety validation.
 
+    Two execution tiers are provided:
+
+    * :meth:`execute` in raw shell mode (``shell=True``)
+    * :meth:`execute_command` in structured argv mode (``shell=False``)
+      gated by an executable allowlist
+
     Args:
         unsafe: When ``True``, disable the deny-list for this instance.
             When ``False``, always enforce it.  When ``None`` (default),
             follow the ``BASHTOOL_UNSAFE`` environment variable.
+        allow_shell: Allow raw shell execution via :meth:`execute`.
+        allow_unsafe_shell: Allow unsafe mode when it is otherwise enabled
+            (constructor ``unsafe=True`` or ``BASHTOOL_UNSAFE``).
+        allowed_commands: Executable allowlist for structured
+            :meth:`execute_command` calls.  Defaults to
+            :data:`DEFAULT_ALLOWED_COMMANDS`.
     """
 
-    def __init__(self, unsafe: bool | None = None) -> None:
+    def __init__(
+        self,
+        unsafe: bool | None = None,
+        *,
+        allow_shell: bool = True,
+        allow_unsafe_shell: bool = True,
+        allowed_commands: Iterable[str] | None = None,
+    ) -> None:
         self._unsafe: bool | None = unsafe
         self._warned: bool = False
+        self._allow_shell: bool = allow_shell
+        self._allow_unsafe_shell: bool = allow_unsafe_shell
+        self._allowed_commands: frozenset[str] = (
+            DEFAULT_ALLOWED_COMMANDS
+            if allowed_commands is None
+            else frozenset(_normalize_executable(item) for item in allowed_commands)
+        )
 
     def _is_unsafe_mode(self) -> bool:  # type: ignore[override]
         """Whether deny-list validation is disabled for this instance."""
         enabled = self._unsafe if self._unsafe is not None else _env_is_unsafe()
+        if enabled and not self._allow_unsafe_shell:
+            raise CommandNotAllowedError(
+                "Unsafe shell mode is disabled for this BashTool instance "
+                "(allow_unsafe_shell=False)"
+            )
         if enabled and not self._warned:
             print("bashtool: BASHTOOL_UNSAFE is set, deny list disabled", file=sys.stderr)
             self._warned = True
         return enabled
 
-    def _instance_validate(self, command: str) -> None:
+    def _instance_validate(self, command: str, *, shell: bool = True) -> None:
         """Instance-aware wrapper for :func:`validate_command`."""
+        if shell and not self._allow_shell:
+            raise CommandNotAllowedError(
+                "Raw shell execution is disabled for this BashTool instance "
+                "(allow_shell=False); use execute_command(argv) instead"
+            )
         if self._is_unsafe_mode():
             return
         _validate(command, 0)
@@ -956,42 +1176,22 @@ class BashTool:
         cwd: str | None = None,
     ) -> dict:
         """Instance implementation of :meth:`execute`."""
-        self._instance_validate(command)
+        self._instance_validate(command, shell=True)
+        return _run_process(command, shell=True, timeout=timeout, cwd=cwd)
 
-        # Validate cwd
-        if cwd is not None:
-            cwd_path = Path(cwd)
-            if not cwd_path.is_dir():
-                raise FileNotFoundError(f"Working directory does not exist: {cwd}")
+    def _execute_command_impl(
+        self,
+        argv: Sequence[str],
+        timeout: int = 120,
+        cwd: str | None = None,
+    ) -> dict:
+        """Instance implementation of :meth:`execute_command`."""
+        tokens = _normalize_argv(argv)
+        _check_allowlist(tokens, self._allowed_commands)
+        self._instance_validate(shlex.join(tokens), shell=False)
+        return _run_process(tokens, shell=False, timeout=timeout, cwd=cwd)
 
-        proc = subprocess.Popen(
-            command,
-            shell=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            cwd=cwd,
-            start_new_session=os.name == "posix",
-        )
-        try:
-            stdout, stderr = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            _kill_process_tree(proc)
-            try:
-                stdout, stderr = proc.communicate(timeout=1)
-            except subprocess.TimeoutExpired as exc:
-                stdout = _as_text(exc.stdout)
-                stderr = _as_text(exc.stderr)
-            raise CommandTimeoutError(command, timeout, stdout or "", stderr or "") from None
-
-        return {
-            "stdout": truncate(stdout or ""),
-            "stderr": truncate(stderr or ""),
-            "exit_code": proc.returncode,
-            "timed_out": False,
-        }
-
-    # -- Hybrid descriptor so ``BashTool.execute("ls")`` (class-level,
+    # -- Hybrid descriptors so ``BashTool.execute("ls")`` (class-level,
     # backward compat) and ``BashTool(unsafe=True).execute("ls")``
     # (instance-level) both work.  ToolRegistry instantiates the class
     # and reads the instance attribute, so the instance path is the one
@@ -1002,37 +1202,7 @@ class BashTool:
                 # Class-level: ``BashTool.execute("ls")``
                 def wrapper(command: str, timeout: int = 120, cwd: str | None = None) -> dict:
                     validate_command(command)
-                    if cwd is not None:
-                        cwd_path = Path(cwd)
-                        if not cwd_path.is_dir():
-                            raise FileNotFoundError(f"Working directory does not exist: {cwd}")
-                    proc = subprocess.Popen(
-                        command,
-                        shell=True,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                        cwd=cwd,
-                        start_new_session=os.name == "posix",
-                    )
-                    try:
-                        stdout, stderr = proc.communicate(timeout=timeout)
-                    except subprocess.TimeoutExpired:
-                        _kill_process_tree(proc)
-                        try:
-                            stdout, stderr = proc.communicate(timeout=1)
-                        except subprocess.TimeoutExpired as exc:
-                            stdout = _as_text(exc.stdout)
-                            stderr = _as_text(exc.stderr)
-                        raise CommandTimeoutError(
-                            command, timeout, stdout or "", stderr or ""
-                        ) from None
-                    return {
-                        "stdout": truncate(stdout or ""),
-                        "stderr": truncate(stderr or ""),
-                        "exit_code": proc.returncode,
-                        "timed_out": False,
-                    }
+                    return _run_process(command, shell=True, timeout=timeout, cwd=cwd)
 
                 return wrapper
             else:
@@ -1043,6 +1213,30 @@ class BashTool:
                 return wrapper
 
     execute = _ExecuteDescriptor()  # type: ignore[assignment]
+
+    class _ExecuteCommandDescriptor:
+        def __get__(self, instance, owner):
+            if instance is None:
+
+                def wrapper(
+                    argv: Sequence[str], timeout: int = 120, cwd: str | None = None
+                ) -> dict:
+                    tokens = _normalize_argv(argv)
+                    _check_allowlist(tokens, DEFAULT_ALLOWED_COMMANDS)
+                    validate_command(shlex.join(tokens))
+                    return _run_process(tokens, shell=False, timeout=timeout, cwd=cwd)
+
+                return wrapper
+            else:
+
+                def wrapper(
+                    argv: Sequence[str], timeout: int = 120, cwd: str | None = None
+                ) -> dict:
+                    return instance._execute_command_impl(argv, timeout, cwd)
+
+                return wrapper
+
+    execute_command = _ExecuteCommandDescriptor()  # type: ignore[assignment]
 
     class _ValidateDescriptor:
         def __get__(self, instance, owner):

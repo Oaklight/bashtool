@@ -2,12 +2,19 @@
 
 import os
 import signal
+import subprocess
+import sys
 import tempfile
 import time
 
 import pytest
 
-from bashtool import BashTool, CommandTimeoutError, validate_command
+from bashtool import (
+    BashTool,
+    CommandNotAllowedError,
+    CommandTimeoutError,
+    validate_command,
+)
 
 
 class TestBashToolExecute:
@@ -426,3 +433,134 @@ class TestBashToolEdgeCases:
         result = BashTool.execute("nonexistent_command_xyz_123")
         assert result["exit_code"] != 0
         assert result["timed_out"] is False
+
+
+class TestBoundedCapture:
+    """Reader threads cap buffered output while draining the pipes."""
+
+    def test_bounded_reader_keeps_at_most_limit(self):
+        from bashtool.bashtool import _communicate_bounded
+
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdout.write('x' * 1_000_000)"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        stdout, stderr, timed_out = _communicate_bounded(proc, timeout=30, max_bytes=100)
+        assert timed_out is False
+        assert len(stdout) == 101
+        assert stderr == b""
+
+    def test_large_stdout_and_stderr_do_not_deadlock(self):
+        code = "import sys; sys.stdout.write('o' * 400_000); sys.stderr.write('e' * 400_000)"
+        result = BashTool.execute(f'{sys.executable} -c "{code}"', timeout=30)
+        assert result["exit_code"] == 0
+        assert "[output truncated]" in result["stdout"]
+        assert "[output truncated]" in result["stderr"]
+        assert len(result["stdout"].encode()) < 70_000
+        assert len(result["stderr"].encode()) < 70_000
+
+
+@pytest.mark.skipif(os.name != "posix", reason="structured echo tests are POSIX-only")
+class TestExecuteCommand:
+    """Structured argv tier with executable allowlisting."""
+
+    def test_basic_argv(self):
+        result = BashTool.execute_command(["echo", "hello"])
+        assert result == {
+            "stdout": "hello\n",
+            "stderr": "",
+            "exit_code": 0,
+            "timed_out": False,
+        }
+
+    def test_shell_metacharacters_are_literal(self):
+        result = BashTool().execute_command(["echo", "a; echo b"])
+        assert result["stdout"].strip() == "a; echo b"
+
+    def test_default_allowlist_rejects_shell(self):
+        with pytest.raises(CommandNotAllowedError, match="not in the allowed commands"):
+            BashTool.execute_command(["sh", "-c", "echo hi"])
+
+    def test_instance_allowlist_rejects_echo_when_not_listed(self):
+        tool = BashTool(allowed_commands=["printf"])
+        with pytest.raises(CommandNotAllowedError):
+            tool.execute_command(["echo", "hi"])
+        assert tool.execute_command(["printf", "%s", "ok"])["stdout"] == "ok"
+
+    def test_custom_allowlist_allows_python(self):
+        tool = BashTool(allowed_commands=["python3", sys.executable])
+        result = tool.execute_command([sys.executable, "-c", "print(42)"])
+        assert result["stdout"].strip() == "42"
+
+    def test_allowlist_matches_path_basename(self):
+        result = BashTool().execute_command(["/bin/echo", "pathok"])
+        assert result["stdout"].strip() == "pathok"
+
+    def test_argument_validation(self):
+        tool = BashTool()
+        with pytest.raises(TypeError):
+            tool.execute_command("echo hi")
+        with pytest.raises(ValueError):
+            tool.execute_command([])
+        with pytest.raises(TypeError):
+            tool.execute_command(["echo", 1])
+
+    def test_deny_list_still_applies(self):
+        with pytest.raises(ValueError):
+            BashTool().execute_command(["env", "rm", "-rf", "/"])
+
+    def test_cwd_and_exit_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = BashTool().execute_command(["false"], cwd=tmp)
+        assert result["exit_code"] == 1
+        assert result["timed_out"] is False
+
+    def test_missing_cwd(self):
+        with pytest.raises(FileNotFoundError):
+            BashTool().execute_command(["echo", "hi"], cwd="/nonexistent/xyz")
+
+    def test_timeout(self):
+        tool = BashTool(allowed_commands=["sleep"])
+        with pytest.raises(CommandTimeoutError) as excinfo:
+            tool.execute_command(["sleep", "10"], timeout=1)
+        assert excinfo.value.timed_out is True
+
+
+class TestCallTimeGating:
+    """Capability flags refuse calls without unregistering the tool."""
+
+    def test_allow_shell_false_refuses_execute(self):
+        tool = BashTool(allow_shell=False)
+        with pytest.raises(CommandNotAllowedError, match="allow_shell=False"):
+            tool.execute("echo hi")
+
+    def test_allow_shell_false_keeps_execute_command(self):
+        tool = BashTool(allow_shell=False)
+        result = tool.execute_command(["echo", "structured"])
+        assert result["stdout"].strip() == "structured"
+
+    def test_allow_shell_false_refuses_instance_validate(self):
+        tool = BashTool(allow_shell=False)
+        with pytest.raises(CommandNotAllowedError):
+            tool.validate_command("echo hi")
+
+    def test_allow_unsafe_shell_false_refuses_unsafe_instance(self):
+        tool = BashTool(unsafe=True, allow_unsafe_shell=False)
+        with pytest.raises(CommandNotAllowedError, match="allow_unsafe_shell=False"):
+            tool.execute("echo hi")
+
+    def test_allow_unsafe_shell_false_refuses_structured_unsafe(self):
+        tool = BashTool(unsafe=True, allow_unsafe_shell=False)
+        with pytest.raises(CommandNotAllowedError):
+            tool.execute_command(["echo", "hi"])
+
+    def test_allow_unsafe_shell_false_ok_when_unsafe_not_enabled(self):
+        tool = BashTool(unsafe=False, allow_unsafe_shell=False)
+        assert tool.execute("echo safe")["stdout"].strip() == "safe"
+
+    def test_allow_unsafe_shell_false_blocks_env_unsafe(self, monkeypatch):
+        monkeypatch.setenv("BASHTOOL_UNSAFE", "1")
+        tool = BashTool(allow_unsafe_shell=False)
+        with pytest.raises(CommandNotAllowedError):
+            tool.execute("echo hi")

@@ -117,16 +117,26 @@ the `BASHTOOL_UNSAFE` env var is consulted (`"1"`/`"true"`/other truthy → unsa
 
 ## API
 
-### `BashTool(unsafe=None)`
+### `BashTool(unsafe=None, *, allow_shell=True, allow_unsafe_shell=True, allowed_commands=None)`
 
-Create a tool instance. `unsafe` controls the deny-list:
+Create a tool instance.
 
-- `None` (default) — follow `BASHTOOL_UNSAFE` env var
-- `True` — disable deny-list for this instance
-- `False` — enforce deny-list even if env is unsafe
+- `unsafe`: `None` (default) — follow `BASHTOOL_UNSAFE`; `True` — disable the
+  deny-list for this instance; `False` — enforce the deny-list even if the env
+  is unsafe.
+- `allow_shell`: when `False`, raw shell calls (`execute`) raise
+  `CommandNotAllowedError`; structured `execute_command` stays available.
+- `allow_unsafe_shell`: when `False`, any call that would run with unsafe mode
+  enabled raises `CommandNotAllowedError`.
+- `allowed_commands`: executable allowlist for `execute_command`; defaults to
+  `DEFAULT_ALLOWED_COMMANDS`.
+
+These are call-time capability gates: the tool remains registered and
+advertised, but refused calls raise `CommandNotAllowedError` with the reason.
 
 ```python
 tool = BashTool(unsafe=True)  # use in toolregistry-hub via tools.yaml kwargs: {unsafe: true}
+structured = BashTool(allow_shell=False, allowed_commands=["git", "rg"])
 ```
 
 ### `BashTool.execute(command, timeout=120, cwd=None) -> dict`
@@ -152,11 +162,42 @@ except CommandTimeoutError as exc:
     print(exc.stdout, exc.exit_code, exc.to_dict())
 ```
 
+### `BashTool.execute_command(argv, timeout=120, cwd=None) -> dict`
+
+Structured argv tier: runs `subprocess.Popen(argv, shell=False)` after checking
+that the executable basename is in the allowlist and that the joined command
+passes the deny-list (unless unsafe mode is enabled). Returns the same result
+dict as `execute`.
+
+Raises `CommandNotAllowedError` when `argv[0]` is not allowed, `TypeError` for
+a string or non-string arguments, `ValueError` for an empty sequence or a
+denied command pattern, `FileNotFoundError` for a missing `cwd`, and
+`CommandTimeoutError` on timeout.
+
+```python
+tool = BashTool(allowed_commands=["echo", "printf"])
+tool.execute_command(["echo", "a; echo b"])  # literal; shell is not invoked
+```
+
+Both tiers drain stdout/stderr while reading and keep at most
+`MAX_OUTPUT_BYTES + 1` bytes per stream, so a command writing megabytes cannot
+exhaust memory.
+
 ### `CommandTimeoutError`
 
 Raised when a command exceeds its timeout. Subclasses `TimeoutError`; fields:
 `command`, `timeout`, `stdout`, `stderr`, `exit_code` (`-1`), `timed_out` (`True`),
 and `to_dict()`.
+
+### `CommandNotAllowedError`
+
+Raised when a call is refused by `allow_shell=False`,
+`allow_unsafe_shell=False`, or the `execute_command` allowlist. Subclasses
+`PermissionError`.
+
+### `DEFAULT_ALLOWED_COMMANDS`
+
+Default `frozenset[str]` of executable names accepted by `execute_command`.
 
 ### `validate_command(command) -> None`
 
@@ -191,6 +232,8 @@ pip install bashtool[server]
 bashtool-server --help
 bashtool-server --port 8000 --transport openapi          # REST
 bashtool-server --port 8000 --transport sse --unsafe     # MCP via SSE, deny-list disabled
+bashtool-server --no-shell --allowed-command echo        # structured tier only
+bashtool-server --no-unsafe-shell                        # refuse unsafe-mode calls
 ```
 
 Or programmatically:
@@ -198,8 +241,13 @@ Or programmatically:
 ```python
 from bashtool.server import create_registry, BashToolApp
 
-registry = create_registry(unsafe=True)
-app = BashToolApp(unsafe=True)
+registry = create_registry(
+    unsafe=True,
+    allow_shell=False,
+    allow_unsafe_shell=False,
+    allowed_commands=["echo", "git"],
+)
+app = BashToolApp(unsafe=True, allow_shell=False)
 app.serve(transport="openapi", host="127.0.0.1", port=8000)
 ```
 
@@ -209,7 +257,7 @@ Core stays `dependencies=[]`; server deps are only under `bashtool[server]`.
 
 ```sh
 pip install -e ".[dev]"
-pytest                           # core tests (184 tests, no server deps)
+pytest                           # core tests (204 tests, no server deps)
 pip install -e ".[server]"       # + server smoke test
 pytest tests/test_server.py      # server exposure
 ```

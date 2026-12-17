@@ -24,9 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `allow_unsafe_shell`, and `allowed_commands` from `create_registry` /
   `BashToolApp`; CLI adds `--no-shell`, `--no-unsafe-shell`, and repeatable
   `--allowed-command`.
+- `docker/` deployment directory with `Dockerfile`, `compose.yaml` (OpenAPI,
+  MCP streamable HTTP, and MCP SSE behind a Caddy gateway with basic-auth
+  admin routes), `.env.sample`, `Makefile`, and bilingual READMEs. Docker
+  images publish to Docker Hub (`oaklight/bashtool`) instead of GHCR.
+- Optional `--admin-port` / `admin_port` on `bashtool-server` / `BashToolApp`
+  to enable the core admin panel.
 
 ### Fixed
 
+- Release and test-release workflows now verify the trigger version against
+  `__version__` and cancel the run on mismatch.
 - Malformed `execute_command` input is rejected up front: string-like argv,
   mappings/sets, `None`, empty executable names, and embedded NUL bytes raise
   `TypeError`/`ValueError` before spawning a process.

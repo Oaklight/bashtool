@@ -156,6 +156,7 @@ if HAS_SERVER:
             allow_shell: bool = True,
             allow_unsafe_shell: bool = True,
             allowed_commands: list[str] | None = None,
+            admin_port: int | None = None,
             **kwargs,
         ):
             super().__init__(identity=IDENTITY, **kwargs)
@@ -163,6 +164,7 @@ if HAS_SERVER:
             self._allow_shell = allow_shell
             self._allow_unsafe_shell = allow_unsafe_shell
             self._allowed_commands = allowed_commands
+            self.admin_port = admin_port
 
         def prepare_registry(self, **kwargs):  # type: ignore[override]
             # Settings can come from CLI or from kwargs.
@@ -170,12 +172,20 @@ if HAS_SERVER:
             allow_shell = kwargs.pop("allow_shell", self._allow_shell)
             allow_unsafe_shell = kwargs.pop("allow_unsafe_shell", self._allow_unsafe_shell)
             allowed_commands = kwargs.pop("allowed_commands", self._allowed_commands)
-            return create_registry(
+            admin_port = kwargs.get("admin_port", self.admin_port)
+            registry = create_registry(
                 unsafe=unsafe,
                 allow_shell=allow_shell,
                 allow_unsafe_shell=allow_unsafe_shell,
                 allowed_commands=allowed_commands,
             )
+            if admin_port is not None:
+                registry.enable_logging()
+                registry.enable_admin(
+                    host=kwargs.get("host", "127.0.0.1"),
+                    port=admin_port,
+                )
+            return registry
 
     def create_app(**kwargs) -> BashToolApp:
         """Create a :class:`BashToolApp` ready to serve."""
@@ -210,6 +220,12 @@ if HAS_SERVER:
             help="Executable name allowed for execute_command (repeatable; replaces default list)",
         )
         parser.add_argument(
+            "--admin-port",
+            type=int,
+            default=None,
+            help="Enable the core admin panel on this port (optional)",
+        )
+        parser.add_argument(
             "--transport",
             choices=["openapi", "mcp", "sse", "streamable-http", "gateway"],
             default="openapi",
@@ -225,6 +241,7 @@ if HAS_SERVER:
             allow_shell=args.allow_shell,
             allow_unsafe_shell=args.allow_unsafe_shell,
             allowed_commands=args.allowed_commands,
+            admin_port=args.admin_port,
         )
         if args.transport == "openapi":
             app.serve_openapi(host=args.host, port=args.port)

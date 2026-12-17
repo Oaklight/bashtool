@@ -33,7 +33,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 _UNSAFE_WARNED = False
@@ -1081,13 +1081,19 @@ def _run_process(
 
 def _normalize_argv(argv: Sequence[str]) -> list[str]:
     """Validate and coerce an argv sequence to a list of strings."""
-    if isinstance(argv, (str, bytes)):
+    if argv is None:
+        raise TypeError("execute_command expects a sequence of arguments, not None")
+    if isinstance(argv, (str, bytes, bytearray)):
         raise TypeError("execute_command expects a sequence of arguments, not a string")
+    if isinstance(argv, (Mapping, set, frozenset)):
+        raise TypeError("execute_command expects an ordered sequence of arguments")
     tokens = list(argv)
     if not tokens:
         raise ValueError("execute_command requires a non-empty argument sequence")
     if not all(isinstance(token, str) for token in tokens):
         raise TypeError("all arguments must be strings")
+    if not tokens[0]:
+        raise ValueError("execute_command requires a non-empty executable name")
     return tokens
 
 
@@ -1139,11 +1145,19 @@ class BashTool:
         self._warned: bool = False
         self._allow_shell: bool = allow_shell
         self._allow_unsafe_shell: bool = allow_unsafe_shell
-        self._allowed_commands: frozenset[str] = (
-            DEFAULT_ALLOWED_COMMANDS
-            if allowed_commands is None
-            else frozenset(_normalize_executable(item) for item in allowed_commands)
-        )
+        if allowed_commands is None:
+            self._allowed_commands: frozenset[str] = DEFAULT_ALLOWED_COMMANDS
+        else:
+            if isinstance(allowed_commands, (str, bytes, bytearray)):
+                raise TypeError(
+                    "allowed_commands must be an iterable of executable names, not a string"
+                )
+            normalized: set[str] = set()
+            for item in allowed_commands:
+                if not isinstance(item, str):
+                    raise TypeError("allowed_commands entries must be strings")
+                normalized.add(_normalize_executable(item))
+            self._allowed_commands = frozenset(normalized)
 
     def _is_unsafe_mode(self) -> bool:  # type: ignore[override]
         """Whether deny-list validation is disabled for this instance."""

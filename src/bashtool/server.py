@@ -177,6 +177,10 @@ if HAS_SERVER:
                 allowed_commands=allowed_commands,
             )
 
+    def create_app(**kwargs) -> BashToolApp:
+        """Create a :class:`BashToolApp` ready to serve."""
+        return BashToolApp(**kwargs)
+
     def main(argv: list[str] | None = None) -> None:
         """CLI entry point for ``bashtool-server``."""
         parser = argparse.ArgumentParser(prog="bashtool-server", description=IDENTITY.description)

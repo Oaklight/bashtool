@@ -50,10 +50,13 @@ LLM agents need to run shell commands, but raw `subprocess` is unsafe: a halluci
 ## Install
 
 ```sh
-pip install bashtool
+pip install bashtool                  # core only (zero deps)
+pip install bashtool[server]          # + OpenAPI/MCP exposure via toolregistry-server
+pip install bashtool[server_openapi]  # + FastAPI gateway
+pip install bashtool[server_mcp]      # + MCP transports
 ```
 
-Or vendored as a git submodule of [toolregistry-hub](https://github.com/Oaklight/toolregistry-hub) at `src/toolregistry_hub/bashtool` (the Hub attaches tool metadata itself; the package stays dependency-free).
+Or vendored as a git submodule of [toolregistry-hub](https://github.com/Oaklight/toolregistry-hub) at `src/toolregistry_hub/bashtool` (the Hub attaches tool metadata itself; the package stays dependency-free). The optional `server.py` is never imported by the Hub — it is only used by the standalone `bashtool-server` entry point.
 
 ## Usage
 
@@ -179,11 +182,36 @@ The deny-list itself, as `list[tuple[re.Pattern[str], str]]`. Importable for ext
 | System control | `shutdown`, `reboot`, `halt`, `kill -9 1` |
 | Pipe-to-shell | `curl ... \| bash`, `wget ... \| sh` |
 
+## Server (OpenAPI / MCP)
+
+Standalone exposure without toolregistry-hub:
+
+```sh
+pip install bashtool[server]
+bashtool-server --help
+bashtool-server --port 8000 --transport openapi          # REST
+bashtool-server --port 8000 --transport sse --unsafe     # MCP via SSE, deny-list disabled
+```
+
+Or programmatically:
+
+```python
+from bashtool.server import create_registry, BashToolApp
+
+registry = create_registry(unsafe=True)
+app = BashToolApp(unsafe=True)
+app.serve(transport="openapi", host="127.0.0.1", port=8000)
+```
+
+Core stays `dependencies=[]`; server deps are only under `bashtool[server]`.
+
 ## Development
 
 ```sh
 pip install -e ".[dev]"
-pytest
+pytest                           # core tests (184 tests, no server deps)
+pip install -e ".[server]"       # + server smoke test
+pytest tests/test_server.py      # server exposure
 ```
 
 Release is by tag (`v*`) through the `release.yml` workflow: verify version, tag, build, publish to PyPI, create a GitHub release.

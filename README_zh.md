@@ -47,10 +47,13 @@ LLM Agent 需要执行 shell 命令，但直接用 `subprocess` 并不安全：�
 ## 安装
 
 ```sh
-pip install bashtool
+pip install bashtool                  # 仅核心（零依赖）
+pip install bashtool[server]          # + OpenAPI/MCP 暴露（toolregistry-server）
+pip install bashtool[server_openapi]  # + FastAPI 网关
+pip install bashtool[server_mcp]      # + MCP 传输
 ```
 
-或作为 [toolregistry-hub](https://github.com/Oaklight/toolregistry-hub) 的 git submodule 引入，位于 `src/toolregistry_hub/bashtool`（Hub 在边界处附加工具元数据；包本身保持无依赖）。
+或作为 [toolregistry-hub](https://github.com/Oaklight/toolregistry-hub) 的 git submodule 引入，位于 `src/toolregistry_hub/bashtool`（Hub 在边界处附加工具元数据；包本身保持无依赖）。可选的 `server.py` 仅供独立 `bashtool-server` 入口使用，Hub 不会导入。
 
 ## 快速开始
 
@@ -175,11 +178,36 @@ except CommandTimeoutError as exc:
 | 系统控制 | `shutdown`、`reboot`、`halt`、`kill -9 1` |
 | 管道到 shell | `curl ... \| bash`、`wget ... \| sh` |
 
+## 服务端（OpenAPI / MCP）
+
+无需 toolregistry-hub 即可独立暴露：
+
+```sh
+pip install bashtool[server]
+bashtool-server --help
+bashtool-server --port 8000 --transport openapi          # REST
+bashtool-server --port 8000 --transport sse --unsafe     # MCP via SSE，且禁用 deny-list
+```
+
+或以编程方式：
+
+```python
+from bashtool.server import create_registry, BashToolApp
+
+registry = create_registry(unsafe=True)
+app = BashToolApp(unsafe=True)
+app.serve(transport="openapi", host="127.0.0.1", port=8000)
+```
+
+核心保持 `dependencies=[]`；服务端依赖仅在 `bashtool[server]` 下。
+
 ## 开发
 
 ```sh
 pip install -e ".[dev]"
-pytest
+pytest                           # 核心测试（184 项，无需 server 依赖）
+pip install -e ".[server]"       # + 服务端冒烟测试
+pytest tests/test_server.py      # 服务端暴露
 ```
 
 通过 `v*` 标签由 `release.yml` 工作流发布：校验版本、打标签、构建、发布到 PyPI、创建 GitHub Release。

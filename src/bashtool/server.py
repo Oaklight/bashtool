@@ -30,17 +30,22 @@ except ImportError:  # pragma: no cover - optional dep
 
 from bashtool import BashTool as _CoreBashTool
 
+# Server's own declared identity — distinct from ``ToolRegistry Hub``.
+# Used for OpenAPI title, MCP server name, and ``--help`` banner.
+SERVER_NAME = "bashtool"
+SERVER_DESCRIPTION = "Safe shell execution for LLM agents (standalone)"
+
 # Re-export core for convenience
-__all__ = ["BashToolServer", "create_registry", "create_app", "main", "IDENTITY"]
+__all__ = ["BashToolServer", "create_registry", "create_app", "main", "IDENTITY", "SERVER_NAME"]
 
 
 if HAS_SERVER:
     from bashtool import __version__
 
     IDENTITY = ServerIdentity(
-        name="bashtool",
+        name=SERVER_NAME,
         version=__version__,
-        description="Safe shell execution for LLM agents",
+        description=SERVER_DESCRIPTION,
     )
 
     class BashResult(TypedDict, total=False):
@@ -93,8 +98,9 @@ if HAS_SERVER:
         from toolregistry import ToolRegistry
 
         registry = ToolRegistry()
-        # Pass ``unsafe`` through to the tool instance; ``None`` follows env
-        registry.register(BashToolServer(unsafe=unsafe))
+        # Pass ``unsafe`` through to the tool instance; ``None`` follows env.
+        # Namespace ``bash`` keeps tool name ``bash-execute`` consistent with Hub.
+        registry.register(BashToolServer(unsafe=unsafe), namespace="bash")
         return registry
 
     class BashToolApp(App):

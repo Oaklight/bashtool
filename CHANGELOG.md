@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `BashToolApp`; CLI adds `--no-shell`, `--no-unsafe-shell`, and repeatable
   `--allowed-command`.
 
+### Fixed
+
+- Malformed `execute_command` input is rejected up front: string-like argv,
+  mappings/sets, `None`, empty executable names, and embedded NUL bytes raise
+  `TypeError`/`ValueError` before spawning a process.
+- `BashTool(allowed_commands=...)` rejects a bare string or non-string entries
+  instead of silently iterating characters.
+- `bashtool.server.create_app()` is now defined in the server-enabled branch,
+  matching the declared `__all__` export.
+
 ## [0.4.0] - 2026-12-17
 
 ### Added

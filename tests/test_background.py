@@ -88,7 +88,8 @@ def test_buffer_bounded_and_loss_reported(monkeypatch):
 
 def test_utf8_split_not_corrupted():
     tool = BashTool()
-    h = tool.execute("printf '\\xe4\\xb8'; sleep 0.5; printf '\\xad'", background=True)
+    # POSIX printf uses octal escapes; dash does not interpret \xHH.
+    h = tool.execute("printf '\\344\\270'; sleep 0.5; printf '\\255'", background=True)
     time.sleep(0.2)
     r1 = tool.job(h["job_id"])
     assert "\ufffd" not in r1["stdout"]

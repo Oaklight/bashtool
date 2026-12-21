@@ -39,6 +39,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Child processes now get `stdin=/dev/null`.  Previously they inherited the
+  server's stdin, so a command such as `cat` or `read` could consume MCP stdio
+  protocol messages and corrupt the transport.
+- Command-position deny-list patterns are anchored to the invoked command.
+  `echo 'reboot'`, `git commit -m 'mkfs /dev/sda1'`, `echo '> /dev/sda'` and
+  similar argument text are no longer refused, while `env -i reboot`,
+  `mkfs.ext4 /dev/sda1`, `echo x > /dev/sda`, and pipeline forms such as
+  `curl … | tee … | bash` remain blocked.  Device-redirect and
+  pipe-to-shell checks are quote-aware.
+- `execute()` / `execute_command()` reject a non-positive or non-numeric
+  `timeout` with `ValueError` before spawning, instead of killing a healthy
+  command immediately or reporting `timed out after -1s`.
+- An empty `cwd` now raises a descriptive `FileNotFoundError` instead of the
+  raw `Popen` `[Errno 2]`.
+- The standalone server no longer advertises the inherited
+  `validate_command` helper as a third tool (`bash-wrapper`).  Only
+  `bash-execute` and `bash-execute_command` are registered, now with
+  agent-facing descriptions, `search_hint`, `locality="local"`, and
+  `defer=True` discovery metadata.  Direct registration of a `BashTool`
+  instance also uses stable method names instead of colliding wrapper names.
 - Release and test-release workflows now verify the trigger version against
   `__version__` and cancel the run on mismatch.
 - Malformed `execute_command` input is rejected up front: string-like argv,

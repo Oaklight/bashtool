@@ -28,15 +28,22 @@ Every call goes through a deny-list validator, runs in its own process group so 
 
 ## What it does
 
-`BashTool.execute()` runs shell commands via `subprocess.run` with:
+`BashTool.execute()` runs shell commands via `subprocess.Popen` with:
 
 - **Safety deny-list** -- 20+ patterns block dangerous commands before execution (destructive `rm`, `eval`/`exec` as the command, fork bombs, `git push --force`, etc.). `rm` flags are normalised, so `rm -rf /x`, `rm -r -f /x`, `rm --recursive --force /x` are treated identically; wrapper chains (`sudo -u …`, `env -i`, `nice -n`, `timeout 5`, `xargs`, `busybox`), `find -exec` payloads, `sh -c` / `bash -lc` payloads, `$(…)`/backtick substitutions and the segments between `;`, `&`, `|` and newlines are all inspected as commands (separators inside quotes are text); grouping (`( … )`, `{ …; }`, `!`) and the compound keywords around a command are stripped first, and GNU long options are matched by unique prefix (`rm --rec -f`). `rm` targets are judged structurally, not by absolute-path shape: the root, the system directory names, unrecoverable trees (`/usr/bin`, `/lib*`, `/boot`, `/dev`, `/var/lib`, …), `$HOME`, `~`, `.`, `..`, and shell-expanded or slash-run spellings of those (`//etc`, `./`, `/et?`, `/{etc,usr}`) are blocked, while application subtrees (`rm -rf /tmp/build`, `/srv/app/cache`, `/etc/nginx/cache`) and dangerous-looking text inside single quotes (`echo 'rm -rf /'`) are allowed. Relative spellings of a protected tree (`rm -rf usr/lib`) are not resolved, since the deny list does not know the working directory.
 - **Output truncation** -- stdout/stderr capped at 64 KB to prevent memory exhaustion
-- **Timeout** -- configurable wall-clock timeout that kills the whole process tree
+- **Non-interactive stdin** -- the child gets `/dev/null`, so it cannot consume
+  the caller's stdin (important when the server uses MCP stdio transport)
+- **Timeout** -- configurable positive wall-clock timeout that kills the whole process tree
   (the shell *and* whatever it started, with a SIGTERM grace period) and raises
   `CommandTimeoutError`. A descendant that leaves the session (`setsid`) is outside the process
   group and is not killed; its partial output is still returned on the error
 - **Working directory** -- optional `cwd` parameter with existence validation
+- **Command-position anchoring** -- patterns for `mkfs`, `dd`, `su`, `chmod`,
+  `chown`, `shutdown`/`reboot`/`halt`/`poweroff`, `kill`, `git push --force`,
+  etc. only match the invoked command, so `echo 'reboot'` or
+  `git commit -m 'mkfs /dev/sda1'` is allowed. Device redirects and
+  pipe-to-shell are checked outside quotes
 
 ## Why
 
@@ -145,15 +152,17 @@ structured = BashTool(allow_shell=False, allowed_commands=["git", "rg"])
 Execute a shell command and return its output.
 
 - **command** (`str`): Shell command string.
-- **timeout** (`int`): Max seconds before kill. Default 120.
+- **timeout** (`int`): Positive max seconds before kill. Default 120. Zero,
+  negative, and non-numeric values raise `ValueError` before the process starts.
 - **cwd** (`str | None`): Working directory. Default: current process cwd.
 
 Returns `dict` with keys: `stdout`, `stderr`, `exit_code`, `timed_out` (`timed_out` is
 always `False` on a returned dict -- a timeout raises instead).
 
-Raises `ValueError` if the command matches a dangerous pattern, `FileNotFoundError` if
-`cwd` doesn't exist, and `CommandTimeoutError` when the timeout expires. The timeout
-error carries the partial `stdout` / `stderr` written before the kill, plus
+Raises `ValueError` if the command matches a dangerous pattern or `timeout` is not
+positive, `FileNotFoundError` if `cwd` doesn't exist, and `CommandTimeoutError` when
+the timeout expires. The timeout error carries the partial `stdout` / `stderr`
+written before the kill, plus
 `exit_code == -1` and `to_dict()` for callers that want the old result shape:
 
 ```python
@@ -275,7 +284,7 @@ See [docker/README_en.md](docker/README_en.md) for endpoints, direct
 
 ```sh
 pip install -e ".[dev]"
-pytest tests/ -q                 # 278 tests; server tests skip without server deps
+pytest tests/ -q                 # 331 tests; server tests skip without server deps
 pip install -e ".[server]"       # enable the server tests
 ```
 

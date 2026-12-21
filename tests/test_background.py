@@ -194,4 +194,4 @@ def test_registry_exposes_three_tools():
     assert names == ["bash-execute", "bash-execute_command", "bash-job"]
     for schema in registry.get_schemas():
         if schema["function"]["name"].startswith("bash"):
-            assert len(schema["function"]["description"]) < 120
+            assert 0 < len(schema["function"]["description"]) < 2500

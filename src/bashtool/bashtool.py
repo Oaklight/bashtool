@@ -119,63 +119,72 @@ def _normalize_executable(value: str) -> str:
 # ---------------------------------------------------------------------------
 # Each entry is (compiled_regex, human-readable reason).
 # Patterns are checked against *each segment* of the command after splitting
-# on shell operators (&&, ||, ;, |).
+# on shell operators (&&, ||, ;, |).  Command-position patterns are anchored
+# so dangerous-looking text inside an argument (``echo 'reboot'``,
+# ``git commit -m 'mkfs /dev/sda1'``) is not mistaken for a command.
+
+#: Prefix shared by command-position patterns: optional wrapper commands,
+#: then ``VAR=value`` assignments, then the command word.  Wrappers with
+#: options (``env -i``, ``nice -n 5``, …) are handled structurally by
+#: :func:`_command_name` instead.
+_COMMAND_START = (
+    r"^\s*(?:(?:sudo|doas|command|builtin|nohup|time)\s+)*"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+)
+
+#: Commands that are refused whenever they are the invoked command word,
+#: even behind a wrapper chain.
+_COMMAND_NAME_REASONS = {
+    "halt": "System halt",
+    "mkfs": "Filesystem formatting",
+    "poweroff": "System shutdown",
+    "reboot": "System reboot",
+    "shutdown": "System shutdown",
+}
 
 DANGER_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # -- Destructive filesystem operations --
     # ``rm`` is judged structurally by ``_segment_is_dangerous_rm``: a regex
     # could not merge split flags and matched ``rm -rf /`` inside quoted
     # arguments (#6).
-    (re.compile(r"\bmkfs\b"), "Filesystem formatting"),
-    (re.compile(r"\bdd\s+.*\bif="), "Raw disk image write"),
-    (re.compile(r">\s*/dev/sd[a-z]"), "Device overwrite"),
+    (re.compile(_COMMAND_START + r"mkfs(?:\.[A-Za-z0-9_]+)?(?:\s|$)"), "Filesystem formatting"),
+    (re.compile(_COMMAND_START + r"dd\s+.*\bif="), "Raw disk image write"),
     # -- Privilege escalation --
-    (re.compile(r"\bsu\s+-"), "User switching via su"),
+    (re.compile(_COMMAND_START + r"su\s+-"), "User switching via su"),
     (
-        re.compile(r"\bchmod\s+.*-[a-zA-Z]*R.*\b777\b.*\s+/"),
+        re.compile(_COMMAND_START + r"chmod\s+.*-[a-zA-Z]*R.*\b777\b.*\s+/"),
         "Recursive world-writable permission on root",
     ),
-    (re.compile(r"\bchown\s+.*-[a-zA-Z]*R"), "Recursive ownership change"),
+    (re.compile(_COMMAND_START + r"chown\s+.*-[a-zA-Z]*R"), "Recursive ownership change"),
     # -- Code injection --
     # Only when eval/exec *is the command*, not a substring of someone
     # else's argument: ``find -exec`` and ``grep eval`` are routine and were
     # refused by the previous unanchored patterns (#191).
     (
-        re.compile(
-            r"^\s*(?:(?:sudo|command|builtin)\s+)*"
-            r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
-            r"eval(?:\s|$)"
-        ),
+        re.compile(_COMMAND_START + r"eval(?:\s|$)"),
         "Arbitrary code evaluation",
     ),
     (
-        re.compile(
-            r"^\s*(?:(?:sudo|command|builtin)\s+)*"
-            r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
-            r"exec(?:\s|$)"
-        ),
+        re.compile(_COMMAND_START + r"exec(?:\s|$)"),
         "Process replacement via exec",
     ),
     # -- Fork bomb --
     (re.compile(r":\(\)\s*\{.*:\|:.*\}"), "Fork bomb"),
     # -- Git destructive operations --
-    (re.compile(r"\bgit\s+push\s+.*--force\b"), "Force push"),
-    (re.compile(r"\bgit\s+reset\s+--hard\b"), "Hard reset"),
-    (re.compile(r"\bgit\s+clean\s+.*-[a-zA-Z]*f"), "Force clean"),
+    (re.compile(_COMMAND_START + r"git\s+push\s+.*--force\b"), "Force push"),
+    (re.compile(_COMMAND_START + r"git\s+reset\s+--hard\b"), "Hard reset"),
+    (re.compile(_COMMAND_START + r"git\s+clean\s+.*-[a-zA-Z]*f"), "Force clean"),
     # -- System control --
-    (re.compile(r"\bshutdown\b"), "System shutdown"),
-    (re.compile(r"\breboot\b"), "System reboot"),
-    (re.compile(r"\bhalt\b"), "System halt"),
-    (re.compile(r"\bkill\s+.*-9\s+1\b"), "Killing init process"),
+    (
+        re.compile(_COMMAND_START + r"(?:shutdown|reboot|halt|poweroff)\b"),
+        "System shutdown",
+    ),
+    (re.compile(_COMMAND_START + r"kill\s+.*-9\s+1\b"), "Killing init process"),
 ]
 
-# Patterns that must see the *whole* command: splitting on ``|`` would tear
-# them apart.  The fork bomb contains pipes of its own, and pipe-to-shell
-# needs both sides of the pipe.
-_PIPE_EXEC_RE = re.compile(r"\b(?:curl|wget)\b.*\|\s*(?:bash|sh|zsh|dash)\b")
+# The fork bomb contains pipes of its own, so it must see the whole command.
 _FORK_BOMB_RE = re.compile(r":\(\)\s*\{.*:\|:.*\}")
 _FULL_COMMAND_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (_PIPE_EXEC_RE, "pipe-to-shell execution detected"),
     (_FORK_BOMB_RE, "Fork bomb"),
 ]
 
@@ -441,6 +450,92 @@ def _split_segments(command: str) -> list[str]:
     return segments
 
 
+def _has_unquoted_device_redirect(segment: str) -> bool:
+    """Whether *segment* redirects output to a raw ``/dev/sd*`` device.
+
+    The redirect operator is only special outside quotes, so ``echo
+    '> /dev/sda'`` is text while ``echo x > /dev/sda`` is a device
+    overwrite.  Quote state is tracked the same way as
+    :func:`_split_segments`.
+
+    Args:
+        segment: One shell segment.
+
+    Returns:
+        True when an unquoted ``>``/``>>`` targets ``/dev/sd[a-z]``.
+    """
+    index = 0
+    in_single_quote = False
+    in_double_quote = False
+    while index < len(segment):
+        char = segment[index]
+        if in_single_quote:
+            in_single_quote = char != "'"
+        elif in_double_quote:
+            in_double_quote = char != '"'
+        elif char == "'":
+            in_single_quote = True
+        elif char == '"':
+            in_double_quote = True
+        elif char == "\\":
+            index += 1
+        elif char == ">" and re.match(r">{1,2}\s*/dev/sd[a-z]", segment[index:]):
+            return True
+        index += 1
+    return False
+
+
+def _has_pipe_to_shell(command: str) -> bool:
+    """Whether *command* pipes ``curl``/``wget`` output into a shell.
+
+    The check is quote-aware: ``echo 'curl x | bash'`` is text, while
+    ``curl x | sudo bash`` is a pipe into a shell.  ``||`` is a command
+    separator, not a pipe.
+
+    Args:
+        command: The raw command string.
+
+    Returns:
+        True when a pipe's left command is ``curl``/``wget`` and its right
+        command is a shell.
+    """
+    index = 0
+    segment_start = 0
+    pipeline_has_fetch = False
+    in_single_quote = False
+    in_double_quote = False
+    while index < len(command):
+        char = command[index]
+        if in_single_quote:
+            in_single_quote = char != "'"
+        elif in_double_quote:
+            in_double_quote = char != '"'
+        elif char == "'":
+            in_single_quote = True
+        elif char == '"':
+            in_double_quote = True
+        elif char == "\\":
+            index += 1
+        elif command.startswith("||", index):
+            index += 1
+            segment_start = index + 1
+            pipeline_has_fetch = False
+        elif char == "|":
+            left = command[segment_start:index]
+            right = command[index + 1 :].lstrip("& \t")
+            left_name = _command_name(_strip_group_wrappers(_join_continuations(left)))
+            right_name = _command_name(_strip_group_wrappers(_join_continuations(right)))
+            pipeline_has_fetch = pipeline_has_fetch or left_name in {"curl", "wget"}
+            if pipeline_has_fetch and right_name in _SHELLS:
+                return True
+            segment_start = index + 1
+        elif char in ";&\n":
+            segment_start = index + 1
+            pipeline_has_fetch = False
+        index += 1
+    return False
+
+
 def _tokenize(segment: str) -> list[str]:
     """Split a shell segment into words, tolerating unbalanced quotes."""
     try:
@@ -498,6 +593,27 @@ def _skip_command_prefix(words: list[str]) -> int:
         while index < len(words) and _ASSIGNMENT_RE.fullmatch(words[index]):
             index += 1
     return index
+
+
+def _command_tail(segment: str) -> str:
+    """Return *segment* from its resolved command word onward.
+
+    Wrapper options (``env -i``, ``nice -n 5``, ``timeout 5``, …) are
+    removed so command-position patterns also see the real command.  The
+    original word boundaries are preserved with shell quoting.
+
+    Args:
+        segment: One shell segment.
+
+    Returns:
+        The command and its arguments, or an empty string when the segment
+        has no command word.
+    """
+    words = _tokenize(segment)
+    start = _skip_command_prefix(words)
+    if start >= len(words):
+        return ""
+    return " ".join(shlex.quote(word) for word in words[start:])
 
 
 def _rm_is_dangerous(
@@ -814,6 +930,8 @@ def _validate(command: str, depth: int) -> None:
     for pattern, reason in _FULL_COMMAND_PATTERNS:
         if pattern.search(command):
             raise ValueError(f"Dangerous command blocked: {reason}")
+    if _has_pipe_to_shell(command):
+        raise ValueError("Dangerous command blocked: pipe-to-shell execution detected")
 
     # 2. Segment by shell operators and check each part
     segments = _split_segments(command)
@@ -821,6 +939,8 @@ def _validate(command: str, depth: int) -> None:
         stripped = _strip_group_wrappers(_join_continuations(segment))
         if not stripped:
             continue
+        if _has_unquoted_device_redirect(stripped):
+            raise ValueError("Dangerous command blocked: Device overwrite")
         if _segment_is_dangerous_rm(stripped, depth):
             raise ValueError(
                 "Dangerous command blocked: Recursive forced deletion of "
@@ -836,11 +956,18 @@ def _validate(command: str, depth: int) -> None:
             raise ValueError("Dangerous command blocked: Arbitrary code evaluation")
         if command_name == "exec":
             raise ValueError("Dangerous command blocked: Process replacement via exec")
+        if command_name is not None:
+            reason = _COMMAND_NAME_REASONS.get(command_name)
+            if reason is None and command_name.startswith("mkfs."):
+                reason = "Filesystem formatting"
+            if reason is not None:
+                raise ValueError(f"Dangerous command blocked: {reason}")
         payload = _shell_c_payload(_tokenize(stripped))
         if payload is not None and depth < _MAX_SHELL_C_DEPTH:
             _validate(payload, depth + 1)
+        command_tail = _command_tail(stripped)
         for pattern, reason in DANGER_PATTERNS:
-            if pattern.search(stripped):
+            if pattern.search(stripped) or (command_tail and pattern.search(command_tail)):
                 raise ValueError(f"Dangerous command blocked: {reason}")
 
 
@@ -1048,8 +1175,26 @@ def _validate_cwd(cwd: str | None) -> None:
     """Raise ``FileNotFoundError`` unless *cwd* is an existing directory."""
     if cwd is None:
         return
-    if not Path(cwd).is_dir():
-        raise FileNotFoundError(f"Working directory does not exist: {cwd}")
+    if not cwd or not Path(cwd).is_dir():
+        raise FileNotFoundError(f"Working directory does not exist or is not a directory: {cwd}")
+
+
+def _validate_timeout(timeout: int | float) -> None:
+    """Raise ``ValueError`` unless *timeout* is a positive number of seconds.
+
+    ``subprocess.wait(timeout=0)`` kills an otherwise healthy command
+    immediately, and a negative value reports a nonsensical
+    ``timed out after -1s``.  Both are caller errors, so reject them before
+    the process is spawned.
+
+    Args:
+        timeout: Requested wall-clock limit.
+
+    Raises:
+        ValueError: If *timeout* is not a positive number.
+    """
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+        raise ValueError(f"timeout must be a positive number of seconds, got {timeout!r}")
 
 
 def _popen(command: str | Sequence[str], *, shell: bool, cwd: str | None) -> subprocess.Popen:
@@ -1058,6 +1203,10 @@ def _popen(command: str | Sequence[str], *, shell: bool, cwd: str | None) -> sub
     return subprocess.Popen(
         command,
         shell=shell,
+        # A tool call is non-interactive.  Inheriting the parent's stdin lets
+        # a child consume the JSON-RPC stream when the server uses stdio
+        # transport, so hand it an immediate EOF instead.
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         cwd=cwd,
@@ -1309,6 +1458,7 @@ def _run_process(
     max_bytes: int = MAX_OUTPUT_BYTES,
 ) -> dict:
     """Run *command* and return the standard structured result."""
+    _validate_timeout(timeout)
     label = command if isinstance(command, str) else shlex.join(list(command))
     proc = _popen(command, shell=shell, cwd=cwd)
     stdout_raw, stderr_raw, timed_out = _communicate_bounded(proc, timeout, max_bytes)
@@ -1328,6 +1478,7 @@ def _start_job(
     jobs: _JobTable, command: str | Sequence[str], *, shell: bool, timeout: int, cwd: str | None
 ) -> dict:
     """Spawn *command* as a background job and return its handle."""
+    _validate_timeout(timeout)
     label = command if isinstance(command, str) else shlex.join(list(command))
     job = jobs.start(_popen(command, shell=shell, cwd=cwd), label, timeout)
     return {"job_id": job.id, "running": True}
@@ -1364,6 +1515,82 @@ def _check_allowlist(argv: list[str], allowed_commands: Iterable[str]) -> None:
 # ---------------------------------------------------------------------------
 # BashTool
 # ---------------------------------------------------------------------------
+
+
+_EXECUTE_DOC = """Run a shell command line and return its captured output.
+
+Uses ``/bin/sh`` (``shell=True``), so pipes, redirects, environment
+expansion, ``&&`` chains, heredocs and Python or other interpreter scripts
+work as they do in a terminal.  The deny-list is a safety net, not a
+sandbox: it blocks known-destructive commands but does not restrict
+filesystem, network, or process access.
+
+The call is non-interactive: stdin is ``/dev/null``.  stdout and stderr
+are captured concurrently and capped at 64 KiB per stream.  ``timeout``
+is a wall-clock limit in seconds; on expiry the whole process group is
+terminated (SIGTERM, then SIGKILL) and ``CommandTimeoutError`` is raised
+with partial output.  ``cwd`` must be an existing directory.
+
+Args:
+    command: Shell command string.
+    timeout: Positive wall-clock limit in seconds.
+    cwd: Existing working directory, or ``None`` for the current one.
+
+Returns:
+    Dict with ``stdout``, ``stderr``, ``exit_code`` and ``timed_out``
+    (``False`` on return; timeouts raise).
+
+Raises:
+    ValueError: If the command matches a dangerous pattern or ``timeout``
+        is not positive.
+    FileNotFoundError: If ``cwd`` does not exist or is not a directory.
+    CommandTimeoutError: If the command exceeds ``timeout``.
+"""
+
+_EXECUTE_COMMAND_DOC = """Run one allowlisted executable with an argv list.
+
+No shell is invoked: ``argv[0]`` is resolved by basename and must be in
+the configured allowlist.  Arguments are literal, so ``;``, ``|``, ``>``,
+``$(...)`` and globs are not interpreted.  The deny-list still inspects
+the joined command.
+
+This tier is not a sandbox: allowlisted tools such as ``env``, ``find``,
+``git`` and ``xargs`` can start other programs.  Add interpreters
+(``python3``, ``sh``) to ``allowed_commands`` only for trusted callers;
+use :meth:`execute` for shell scripts and pipelines.
+
+stdin is ``/dev/null``; stdout and stderr are capped at 64 KiB per
+stream.  ``timeout`` is a positive wall-clock limit in seconds and kills
+the whole process group on expiry.  ``cwd`` must be an existing
+directory.
+
+Args:
+    argv: Non-empty sequence of string arguments; ``argv[0]`` is the
+        executable.
+    timeout: Positive wall-clock limit in seconds.
+    cwd: Existing working directory, or ``None`` for the current one.
+
+Returns:
+    Dict with ``stdout``, ``stderr``, ``exit_code`` and ``timed_out``
+    (``False`` on return; timeouts raise).
+
+Raises:
+    CommandNotAllowedError: If the executable is not allowlisted.
+    TypeError: If ``argv`` is a string/mapping or holds non-string items.
+    ValueError: If ``argv`` is empty, the command is denied, or ``timeout``
+        is not positive.
+    FileNotFoundError: If ``cwd`` does not exist or is not a directory.
+    CommandTimeoutError: If the command exceeds ``timeout``.
+"""
+
+_VALIDATE_DOC = """Check a shell command against the deny-list without running it.
+
+Args:
+    command: Raw shell command string.
+
+Raises:
+    ValueError: If the command matches a dangerous pattern.
+"""
 
 
 class BashTool:
@@ -1488,7 +1715,6 @@ class BashTool:
                         )
                     return _run_process(command, shell=True, timeout=timeout, cwd=cwd)
 
-                return wrapper
             else:
                 # Instance-level: ``BashTool(unsafe=True).execute("ls")``
                 def wrapper(
@@ -1499,7 +1725,9 @@ class BashTool:
                 ) -> dict:
                     return instance._execute_impl(command, timeout, cwd, background)
 
-                return wrapper
+            wrapper.__name__ = "execute"
+            wrapper.__doc__ = _EXECUTE_DOC
+            return wrapper
 
     execute = _ExecuteDescriptor()  # type: ignore[assignment]
 
@@ -1508,7 +1736,7 @@ class BashTool:
             if instance is None:
 
                 def wrapper(
-                    argv: Sequence[str],
+                    argv: list[str],
                     timeout: int = 120,
                     cwd: str | None = None,
                     background: bool = False,
@@ -1522,18 +1750,19 @@ class BashTool:
                         )
                     return _run_process(tokens, shell=False, timeout=timeout, cwd=cwd)
 
-                return wrapper
             else:
 
                 def wrapper(
-                    argv: Sequence[str],
+                    argv: list[str],
                     timeout: int = 120,
                     cwd: str | None = None,
                     background: bool = False,
                 ) -> dict:
                     return instance._execute_command_impl(argv, timeout, cwd, background)
 
-                return wrapper
+            wrapper.__name__ = "execute_command"
+            wrapper.__doc__ = _EXECUTE_COMMAND_DOC
+            return wrapper
 
     execute_command = _ExecuteCommandDescriptor()  # type: ignore[assignment]
 
@@ -1544,13 +1773,14 @@ class BashTool:
                 def wrapper(command: str) -> None:
                     return validate_command(command)
 
-                return wrapper
             else:
 
                 def wrapper(command: str) -> None:
                     return instance._instance_validate(command)
 
-                return wrapper
+            wrapper.__name__ = "validate_command"
+            wrapper.__doc__ = _VALIDATE_DOC
+            return wrapper
 
     validate_command = _ValidateDescriptor()  # type: ignore[assignment]
 

@@ -49,7 +49,11 @@ if HAS_SERVER:
     )
 
     class BashResult(TypedDict, total=False):
-        """Result of ``BashTool.execute``."""
+        """Result of ``execute`` / ``execute_command``.
+
+        ``timed_out`` is ``False`` on a returned result; a timeout raises
+        ``CommandTimeoutError`` instead.
+        """
 
         stdout: str
         stderr: str
@@ -71,6 +75,10 @@ if HAS_SERVER:
             destructive_hint=True,
             idempotent_hint=False,
             open_world_hint=True,
+            locality="local",
+            search_hint=(
+                "shell bash terminal command line pipeline script python heredoc process execute"
+            ),
             title="Execute Shell Command",
             extra={
                 "output_schema": {
@@ -92,7 +100,42 @@ if HAS_SERVER:
             cwd: str | None = None,
             background: bool = False,
         ) -> BashResult:
-            """Run a shell command. background=True returns a job_id for job()."""
+            """Run a shell command line and return its captured output.
+
+            Use this for shell syntax: pipes, redirects, environment
+            expansion, ``&&`` chains, heredocs, and Python or other
+            interpreter scripts.  For a single program with literal
+            arguments, prefer ``execute_command``.
+
+            The command runs under ``/bin/sh`` with stdin closed
+            (non-interactive).  stdout and stderr are captured separately
+            and capped at 64 KiB per stream; a truncation marker is
+            appended when clipped.  ``timeout`` is a positive wall-clock
+            limit in seconds; on expiry the whole process group is killed
+            and ``CommandTimeoutError`` is raised with partial output.
+            ``cwd`` must be an existing directory.
+
+            A deny-list blocks known-destructive commands before execution.
+            It is a safety net, not a sandbox: filesystem, network, and
+            process access are otherwise unrestricted.
+
+            Args:
+                command: Shell command string.
+                timeout: Positive wall-clock limit in seconds.
+                cwd: Existing working directory, or ``None``.
+
+            Returns:
+                ``{"stdout": str, "stderr": str, "exit_code": int,
+                "timed_out": False}``.
+
+            Raises:
+                ValueError: Dangerous command or invalid ``timeout``.
+                FileNotFoundError: ``cwd`` does not exist or is not a
+                    directory.
+                CommandTimeoutError: The command exceeded ``timeout``.
+                CommandNotAllowedError: Shell or unsafe mode is disabled
+                    for this instance.
+            """
             return super()._execute_impl(command, timeout, cwd, background)
 
         @tool_metadata(  # type: ignore[misc]
@@ -102,6 +145,11 @@ if HAS_SERVER:
             destructive_hint=True,
             idempotent_hint=False,
             open_world_hint=True,
+            locality="local",
+            search_hint=(
+                "argv subprocess structured command allowlist no shell "
+                "literal arguments executable"
+            ),
             title="Execute Structured Command",
             extra={
                 "output_schema": {
@@ -123,7 +171,48 @@ if HAS_SERVER:
             cwd: str | None = None,
             background: bool = False,
         ) -> BashResult:
-            """Run an allowlisted argv without a shell. background=True returns a job_id."""
+            """Run one allowlisted executable with an argv list, no shell.
+
+            Use this when arguments must stay literal: ``;``, ``|``, ``>``,
+            ``$(...)``, quotes and globs are passed through unchanged.
+            ``argv[0]`` is resolved by basename and must be in the
+            configured allowlist (by default: ``basename``, ``cat``,
+            ``cut``, ``date``, ``dirname``, ``echo``, ``env``, ``false``,
+            ``find``, ``git``, ``grep``, ``head``, ``ls``, ``printf``,
+            ``pwd``, ``rg``, ``sort``, ``tail``, ``test``, ``tr``,
+            ``true``, ``uname``, ``uniq``, ``wc``, ``which``).
+
+            No shell is invoked, but this is not a sandbox: allowlisted
+            tools such as ``env``, ``find``, ``git`` and ``xargs`` can start
+            other programs.  The deny-list still checks the joined command.
+            Use ``execute`` for shell syntax or interpreter scripts unless
+            the interpreter is explicitly allowlisted.
+
+            stdin is closed (non-interactive).  stdout and stderr are
+            capped at 64 KiB per stream.  ``timeout`` is a positive
+            wall-clock limit in seconds and kills the whole process group
+            on expiry.  ``cwd`` must be an existing directory.
+
+            Args:
+                argv: Non-empty list of string arguments; ``argv[0]`` is
+                    the executable.
+                timeout: Positive wall-clock limit in seconds.
+                cwd: Existing working directory, or ``None``.
+
+            Returns:
+                ``{"stdout": str, "stderr": str, "exit_code": int,
+                "timed_out": False}``.
+
+            Raises:
+                CommandNotAllowedError: The executable is not allowlisted.
+                TypeError: ``argv`` is a string/mapping or contains
+                    non-string items.
+                ValueError: ``argv`` is empty, the command is denied, or
+                    ``timeout`` is not positive.
+                FileNotFoundError: ``cwd`` does not exist or is not a
+                    directory.
+                CommandTimeoutError: The command exceeded ``timeout``.
+            """
             return super()._execute_command_impl(argv, timeout, cwd, background)
 
         @tool_metadata(  # type: ignore[misc]
@@ -154,21 +243,30 @@ if HAS_SERVER:
         allow_unsafe_shell: bool = True,
         allowed_commands: list[str] | None = None,
     ):
-        """Create a :class:`ToolRegistry` with the bashtool exposed."""
+        """Create a :class:`ToolRegistry` with the two bashtool tools exposed.
+
+        Only ``execute`` and ``execute_command`` are registered.  Registering
+        the whole instance would also expose the inherited
+        ``validate_command`` helper under its wrapper's generated name, which
+        confuses tool discovery.
+        """
         from toolregistry import ToolRegistry
 
         registry = ToolRegistry()
         # Pass settings through to the tool instance; ``unsafe=None`` follows env.
         # Namespace ``bash`` keeps tool name ``bash-execute`` consistent with Hub.
-        registry.register(
-            BashToolServer(
-                unsafe=unsafe,
-                allow_shell=allow_shell,
-                allow_unsafe_shell=allow_unsafe_shell,
-                allowed_commands=allowed_commands,
-            ),
-            namespace="bash",
+        tool = BashToolServer(
+            unsafe=unsafe,
+            allow_shell=allow_shell,
+            allow_unsafe_shell=allow_unsafe_shell,
+            allowed_commands=allowed_commands,
         )
+        for method_name in ("execute", "execute_command", "job"):
+            registry.register(
+                getattr(tool, method_name),
+                namespace="bash",
+                method_name=method_name,
+            )
         return registry
 
     class BashToolApp(App):

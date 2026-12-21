@@ -32,8 +32,10 @@ bashtool 是一个独立库，为 LLM Agent 提供统一的 shell 命令执行�
 
 - **安全拒绝列表**——20+ 条模式在子进程创建前拦截危险命令（破坏性 `rm`、`eval`/`exec`、fork 炸弹、`git push --force` 等）。`rm` 标志会被归一化，因此 `rm -rf /x`、`rm -r -f /x`、`rm --recursive --force /x` 视为相同；包装链（`sudo -u …`、`env -i`、`nice -n`、`timeout 5`、`xargs`、`busybox`）、`find -exec` 负载、`sh -c`/`bash -lc` 负载、`$(…)`/反引号替换以及 `;`、`&`、`|`、换行符之间的每个片段都会作为独立命令检查（引号内的分隔符视为文本）；分组（`( … )`、`{ …; }`、`!`）和复合关键字会被先剥离，GNU 长选项按唯一前缀匹配（`rm --rec -f`）。`rm` 目标按结构判定，而非绝对路径形态：根目录、系统目录名、不可重装的目录树（`/usr/bin`、`/lib*`、`/boot`、`/dev`、`/var/lib` …）、`$HOME`、`~`、`.`、`..` 以及这些路径的 shell 展开或斜杠变形（`//etc`、`./`、`/et?`、`/{etc,usr}`）会被拦截，而应用子目录（`rm -rf /tmp/build`、`/srv/app/cache`、`/etc/nginx/cache`）和单引号内的危险文本（`echo 'rm -rf /'`）会被放行。受保护目录的相对写法（`rm -rf usr/lib`）不会被解析，因为拒绝列表不知道工作目录。
 - **输出截断**——stdout/stderr 限制 64 KB，防止内存耗尽
-- **超时**——可配置的 wall-clock 超时，杀掉整棵进程树（shell *及其* 启动的所有子进程，含 SIGTERM 宽限期）并抛出 `CommandTimeoutError`。通过 `setsid` 脱离会话的子进程不在进程组内，不会被杀死；其部分输出仍会随异常返回
+- **非交互 stdin**——子进程的 stdin 为 `/dev/null`，不会消费调用方的 stdin（服务端使用 MCP stdio 传输时尤其重要）
+- **超时**——可配置的正数 wall-clock 超时，杀掉整棵进程树（shell *及其* 启动的所有子进程，含 SIGTERM 宽限期）并抛出 `CommandTimeoutError`。通过 `setsid` 脱离会话的子进程不在进程组内，不会被杀死；其部分输出仍会随异常返回
 - **工作目录**——可选 `cwd` 参数，带存在性校验
+- **命令位置锚定**——`mkfs`、`dd`、`su`、`chmod`、`chown`、`shutdown`/`reboot`/`halt`/`poweroff`、`kill`、`git push --force` 等模式只匹配实际调用的命令，因此 `echo 'reboot'`、`git commit -m 'mkfs /dev/sda1'` 会被放行；设备重定向和管道到 shell 的检查只在引号外生效
 
 ## 为什么
 
@@ -146,7 +148,7 @@ structured = BashTool(allow_shell=False, allowed_commands=["git", "rg"])
 执行 shell 命令并返回结果。
 
 - **command** (`str`): Shell 命令字符串。
-- **timeout** (`int`): 超时秒数，默认 120。
+- **timeout** (`int`): 正数的超时秒数，默认 120。零、负数或非数字会在进程启动前抛 `ValueError`。
 - **cwd** (`str | None`): 工作目录，默认当前进程目录。
 
 返回含 `stdout`、`stderr`、`exit_code`、`timed_out` 的 `dict`（正常返回时 `timed_out` 恒为 `False`——超时会抛异常）。
@@ -267,7 +269,7 @@ docker compose up -d
 
 ```sh
 pip install -e ".[dev]"
-pytest tests/ -q                 # 278 项测试；未安装 server 依赖时服务端测试跳过
+pytest tests/ -q                 # 331 项测试；未安装 server 依赖时服务端测试跳过
 pip install -e ".[server]"       # 启用服务端测试
 ```
 

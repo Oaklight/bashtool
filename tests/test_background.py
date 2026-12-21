@@ -193,7 +193,7 @@ def test_concurrent_polls_and_cancel_race():
 
 def test_public_surface_is_minimal():
     public = {n for n in dir(BashTool) if not n.startswith("_")}
-    assert public == {"execute", "execute_command", "job", "validate_command"}
+    assert public == {"execute", "execute_command", "job"}
 
 
 @pytest.mark.parametrize("timeout", [0, -1, True, "5", float("nan"), float("inf")])
@@ -354,7 +354,6 @@ def test_direct_registration_uses_stable_names():
     assert names == {
         "bash-execute",
         "bash-execute_command",
-        "bash-validate_command",
         "bash-job",
     }
     for schema in registry.get_schemas():

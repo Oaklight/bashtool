@@ -1877,23 +1877,15 @@ class BashTool:
 
     execute_command = _ExecuteCommandDescriptor()  # type: ignore[assignment]
 
-    class _ValidateDescriptor:
-        def __get__(self, instance, owner):
-            if instance is None:
+    def __getattr__(self, name: str):
+        """Retain legacy instance validation without advertising a fourth tool.
 
-                def wrapper(command: str) -> None:
-                    return validate_command(command)
-
-            else:
-
-                def wrapper(command: str) -> None:
-                    return instance._instance_validate(command)
-
-            wrapper.__name__ = "validate_command"
-            wrapper.__doc__ = _VALIDATE_DOC
-            return wrapper
-
-    validate_command = _ValidateDescriptor()  # type: ignore[assignment]
+        ToolRegistry discovers class methods via ``dir``.  This compatibility
+        lookup deliberately does not add ``validate_command`` to that surface.
+        """
+        if name == "validate_command":
+            return lambda command: self._instance_validate(command)
+        raise AttributeError(name)
 
     class _JobDescriptor:
         def __get__(self, instance, owner):

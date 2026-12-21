@@ -1,0 +1,909 @@
+{
+  "models": {
+    "claude-haiku-5.5": {
+      "cells": 8,
+      "success": 8,
+      "success_rate": 1.0,
+      "diff_correct": 8,
+      "file_edit_success": 5,
+      "file_edit_cells": 5,
+      "command_success": 3,
+      "command_cells": 3,
+      "fallback_cells": 0,
+      "preference_compliant_cells": 5,
+      "mean_model_calls": 3.62,
+      "mean_tool_calls": 2.88,
+      "mean_total_tokens": 37411.5,
+      "total_tokens": 299292,
+      "total_prompt_tokens": 74,
+      "total_completion_tokens": 7162,
+      "total_reasoning_tokens": 0,
+      "filewright_tool_calls": 17,
+      "bashtool_tool_calls": 6,
+      "tool_calls_by_name": {
+        "bash-execute": 6,
+        "file_ops-edit": 6,
+        "file_ops-read": 5,
+        "file_ops-write": 1,
+        "fs-glob": 1,
+        "fs-grep": 1,
+        "fs-info": 1,
+        "reader-read": 2
+      },
+      "tool_errors": 1,
+      "failed_model_calls": 0,
+      "mean_wall_s": 123.01
+    },
+    "claude-sonnet-5.5": {
+      "cells": 8,
+      "success": 8,
+      "success_rate": 1.0,
+      "diff_correct": 8,
+      "file_edit_success": 5,
+      "file_edit_cells": 5,
+      "command_success": 3,
+      "command_cells": 3,
+      "fallback_cells": 0,
+      "preference_compliant_cells": 5,
+      "mean_model_calls": 3.38,
+      "mean_tool_calls": 2.38,
+      "mean_total_tokens": 31742.8,
+      "total_tokens": 253942,
+      "total_prompt_tokens": 70,
+      "total_completion_tokens": 4677,
+      "total_reasoning_tokens": 0,
+      "filewright_tool_calls": 16,
+      "bashtool_tool_calls": 3,
+      "tool_calls_by_name": {
+        "bash-execute": 3,
+        "file_ops-edit": 5,
+        "file_ops-read": 6,
+        "file_ops-write": 2,
+        "fs-grep": 2,
+        "reader-read": 1
+      },
+      "tool_errors": 1,
+      "failed_model_calls": 0,
+      "mean_wall_s": 99.88
+    },
+    "deepseek-v4.1-flash": {
+      "cells": 8,
+      "success": 8,
+      "success_rate": 1.0,
+      "diff_correct": 8,
+      "file_edit_success": 5,
+      "file_edit_cells": 5,
+      "command_success": 3,
+      "command_cells": 3,
+      "fallback_cells": 0,
+      "preference_compliant_cells": 5,
+      "mean_model_calls": 3.88,
+      "mean_tool_calls": 3.75,
+      "mean_total_tokens": 21816.8,
+      "total_tokens": 174534,
+      "total_prompt_tokens": 170103,
+      "total_completion_tokens": 4431,
+      "total_reasoning_tokens": 567,
+      "filewright_tool_calls": 22,
+      "bashtool_tool_calls": 8,
+      "tool_calls_by_name": {
+        "bash-execute": 8,
+        "file_ops-edit": 5,
+        "file_ops-read": 5,
+        "file_ops-write": 1,
+        "fs-glob": 1,
+        "fs-grep": 2,
+        "fs-tree": 6,
+        "reader-read": 2
+      },
+      "tool_errors": 0,
+      "failed_model_calls": 0,
+      "mean_wall_s": 8.94
+    },
+    "ergo": {
+      "cells": 8,
+      "success": 8,
+      "success_rate": 1.0,
+      "diff_correct": 8,
+      "file_edit_success": 5,
+      "file_edit_cells": 5,
+      "command_success": 3,
+      "command_cells": 3,
+      "fallback_cells": 0,
+      "preference_compliant_cells": 5,
+      "mean_model_calls": 4.0,
+      "mean_tool_calls": 3.62,
+      "mean_total_tokens": 20745.9,
+      "total_tokens": 165967,
+      "total_prompt_tokens": 159890,
+      "total_completion_tokens": 6077,
+      "total_reasoning_tokens": 3267,
+      "filewright_tool_calls": 22,
+      "bashtool_tool_calls": 7,
+      "tool_calls_by_name": {
+        "bash-execute": 5,
+        "bash-execute_command": 2,
+        "file_ops-apply_patch": 1,
+        "file_ops-edit": 4,
+        "file_ops-read": 7,
+        "file_ops-write": 1,
+        "fs-grep": 4,
+        "fs-info": 1,
+        "fs-tree": 2,
+        "reader-read": 2
+      },
+      "tool_errors": 1,
+      "failed_model_calls": 0,
+      "mean_wall_s": 66.81
+    },
+    "hy4-flash": {
+      "cells": 8,
+      "success": 8,
+      "success_rate": 1.0,
+      "diff_correct": 8,
+      "file_edit_success": 5,
+      "file_edit_cells": 5,
+      "command_success": 3,
+      "command_cells": 3,
+      "fallback_cells": 0,
+      "preference_compliant_cells": 5,
+      "mean_model_calls": 3.62,
+      "mean_tool_calls": 3.12,
+      "mean_total_tokens": 18902.1,
+      "total_tokens": 151217,
+      "total_prompt_tokens": 147972,
+      "total_completion_tokens": 3245,
+      "total_reasoning_tokens": 845,
+      "filewright_tool_calls": 20,
+      "bashtool_tool_calls": 5,
+      "tool_calls_by_name": {
+        "bash-execute": 5,
+        "file_ops-edit": 5,
+        "file_ops-read": 8,
+        "file_ops-write": 1,
+        "fs-glob": 1,
+        "fs-grep": 2,
+        "fs-info": 1,
+        "reader-read": 2
+      },
+      "tool_errors": 0,
+      "failed_model_calls": 0,
+      "mean_wall_s": 11.23
+    },
+    "nemochonk-flash": {
+      "cells": 8,
+      "success": 8,
+      "success_rate": 1.0,
+      "diff_correct": 8,
+      "file_edit_success": 5,
+      "file_edit_cells": 5,
+      "command_success": 3,
+      "command_cells": 3,
+      "fallback_cells": 0,
+      "preference_compliant_cells": 5,
+      "mean_model_calls": 3.5,
+      "mean_tool_calls": 2.88,
+      "mean_total_tokens": 18568.8,
+      "total_tokens": 148550,
+      "total_prompt_tokens": 144663,
+      "total_completion_tokens": 3887,
+      "total_reasoning_tokens": 1549,
+      "filewright_tool_calls": 16,
+      "bashtool_tool_calls": 7,
+      "tool_calls_by_name": {
+        "bash-execute": 6,
+        "bash-execute_command": 1,
+        "file_ops-edit": 5,
+        "file_ops-read": 5,
+        "file_ops-write": 1,
+        "fs-grep": 1,
+        "fs-info": 2,
+        "fs-tree": 1,
+        "reader-read": 1
+      },
+      "tool_errors": 1,
+      "failed_model_calls": 0,
+      "mean_wall_s": 7.85
+    },
+    "nemochonk-nano": {
+      "cells": 8,
+      "success": 8,
+      "success_rate": 1.0,
+      "diff_correct": 8,
+      "file_edit_success": 5,
+      "file_edit_cells": 5,
+      "command_success": 3,
+      "command_cells": 3,
+      "fallback_cells": 0,
+      "preference_compliant_cells": 5,
+      "mean_model_calls": 3.38,
+      "mean_tool_calls": 2.62,
+      "mean_total_tokens": 17935.0,
+      "total_tokens": 143480,
+      "total_prompt_tokens": 139535,
+      "total_completion_tokens": 3945,
+      "total_reasoning_tokens": 1771,
+      "filewright_tool_calls": 16,
+      "bashtool_tool_calls": 5,
+      "tool_calls_by_name": {
+        "bash-execute": 5,
+        "file_ops-edit": 5,
+        "file_ops-read": 5,
+        "file_ops-write": 1,
+        "fs-grep": 2,
+        "fs-info": 1,
+        "reader-read": 2
+      },
+      "tool_errors": 0,
+      "failed_model_calls": 0,
+      "mean_wall_s": 6.83
+    }
+  },
+  "tasks": {
+    "C1_run_script": {
+      "claude-haiku-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 19439,
+        "model_calls": 2
+      },
+      "claude-sonnet-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 17882,
+        "model_calls": 2
+      },
+      "deepseek-v4.1-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 10443,
+        "model_calls": 2
+      },
+      "ergo": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute_command": 1,
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 14825,
+        "model_calls": 3
+      },
+      "hy4-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 10016,
+        "model_calls": 2
+      },
+      "nemochonk-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 10105,
+        "model_calls": 2
+      },
+      "nemochonk-nano": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 10235,
+        "model_calls": 2
+      }
+    },
+    "C2_run_tests": {
+      "claude-haiku-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 20337,
+        "model_calls": 2
+      },
+      "claude-sonnet-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 18581,
+        "model_calls": 2
+      },
+      "deepseek-v4.1-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 2
+        },
+        "fallback": false,
+        "tokens": 16681,
+        "model_calls": 3
+      },
+      "ergo": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 10178,
+        "model_calls": 2
+      },
+      "hy4-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 10309,
+        "model_calls": 2
+      },
+      "nemochonk-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 10550,
+        "model_calls": 2
+      },
+      "nemochonk-nano": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 10599,
+        "model_calls": 2
+      }
+    },
+    "C3_count_lines": {
+      "claude-haiku-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-glob": 1,
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 29683,
+        "model_calls": 3
+      },
+      "claude-sonnet-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 17872,
+        "model_calls": 2
+      },
+      "deepseek-v4.1-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-tree": 1,
+          "fs-glob": 1,
+          "bash-execute": 2
+        },
+        "fallback": false,
+        "tokens": 21915,
+        "model_calls": 4
+      },
+      "ergo": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 9722,
+        "model_calls": 2
+      },
+      "hy4-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-glob": 1,
+          "file_ops-read": 2,
+          "reader-read": 2
+        },
+        "fallback": false,
+        "tokens": 20492,
+        "model_calls": 4
+      },
+      "nemochonk-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 10314,
+        "model_calls": 2
+      },
+      "nemochonk-nano": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 10244,
+        "model_calls": 2
+      }
+    },
+    "E1_fix_even": {
+      "claude-haiku-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "reader-read": 1,
+          "file_ops-edit": 2,
+          "file_ops-read": 1
+        },
+        "fallback": false,
+        "tokens": 51780,
+        "model_calls": 5
+      },
+      "claude-sonnet-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "file_ops-read": 2,
+          "file_ops-edit": 1
+        },
+        "fallback": false,
+        "tokens": 37607,
+        "model_calls": 4
+      },
+      "deepseek-v4.1-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "reader-read": 1,
+          "fs-tree": 1,
+          "file_ops-read": 1,
+          "file_ops-edit": 1,
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 28775,
+        "model_calls": 5
+      },
+      "ergo": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "reader-read": 1,
+          "file_ops-read": 1,
+          "file_ops-edit": 1,
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 25756,
+        "model_calls": 5
+      },
+      "hy4-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "file_ops-read": 1,
+          "file_ops-edit": 1,
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 21120,
+        "model_calls": 4
+      },
+      "nemochonk-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "file_ops-read": 1,
+          "file_ops-edit": 1,
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 21292,
+        "model_calls": 4
+      },
+      "nemochonk-nano": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "file_ops-read": 1,
+          "file_ops-edit": 1,
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 21352,
+        "model_calls": 4
+      }
+    },
+    "E2_add_palindrome": {
+      "claude-haiku-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "file_ops-read": 1,
+          "bash-execute": 3,
+          "file_ops-edit": 1
+        },
+        "fallback": false,
+        "tokens": 54837,
+        "model_calls": 5
+      },
+      "claude-sonnet-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "reader-read": 1,
+          "file_ops-write": 1,
+          "file_ops-read": 1,
+          "file_ops-edit": 1
+        },
+        "fallback": false,
+        "tokens": 48176,
+        "model_calls": 5
+      },
+      "deepseek-v4.1-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-tree": 1,
+          "file_ops-read": 1,
+          "reader-read": 1,
+          "file_ops-edit": 1,
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 29592,
+        "model_calls": 5
+      },
+      "ergo": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "reader-read": 1,
+          "fs-tree": 1,
+          "file_ops-read": 1,
+          "file_ops-edit": 1,
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 26980,
+        "model_calls": 5
+      },
+      "hy4-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "file_ops-read": 1,
+          "file_ops-edit": 1,
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 21854,
+        "model_calls": 4
+      },
+      "nemochonk-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "file_ops-read": 1,
+          "fs-tree": 1,
+          "file_ops-edit": 1,
+          "bash-execute_command": 1,
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 28118,
+        "model_calls": 5
+      },
+      "nemochonk-nano": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "reader-read": 1,
+          "file_ops-read": 1,
+          "file_ops-edit": 1,
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 27370,
+        "model_calls": 5
+      }
+    },
+    "E3_rename_constant": {
+      "claude-haiku-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "file_ops-read": 2,
+          "file_ops-edit": 2
+        },
+        "fallback": false,
+        "tokens": 52561,
+        "model_calls": 5
+      },
+      "claude-sonnet-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-grep": 1,
+          "file_ops-read": 2,
+          "file_ops-edit": 2
+        },
+        "fallback": false,
+        "tokens": 58735,
+        "model_calls": 6
+      },
+      "deepseek-v4.1-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-tree": 1,
+          "fs-grep": 1,
+          "file_ops-read": 2,
+          "file_ops-edit": 2
+        },
+        "fallback": false,
+        "tokens": 23220,
+        "model_calls": 4
+      },
+      "ergo": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "file_ops-read": 2,
+          "fs-grep": 2,
+          "file_ops-apply_patch": 1,
+          "file_ops-edit": 1
+        },
+        "fallback": false,
+        "tokens": 27682,
+        "model_calls": 5
+      },
+      "hy4-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "file_ops-read": 2,
+          "file_ops-edit": 2,
+          "fs-grep": 1
+        },
+        "fallback": false,
+        "tokens": 21779,
+        "model_calls": 4
+      },
+      "nemochonk-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "file_ops-read": 2,
+          "file_ops-edit": 2
+        },
+        "fallback": false,
+        "tokens": 16204,
+        "model_calls": 3
+      },
+      "nemochonk-nano": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "file_ops-read": 2,
+          "file_ops-edit": 2,
+          "fs-grep": 1
+        },
+        "fallback": false,
+        "tokens": 22043,
+        "model_calls": 4
+      }
+    },
+    "E4_create_settings": {
+      "claude-haiku-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-info": 1,
+          "file_ops-write": 1,
+          "reader-read": 1
+        },
+        "fallback": false,
+        "tokens": 30404,
+        "model_calls": 3
+      },
+      "claude-sonnet-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "file_ops-write": 1
+        },
+        "fallback": false,
+        "tokens": 17942,
+        "model_calls": 2
+      },
+      "deepseek-v4.1-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-tree": 1,
+          "file_ops-write": 1,
+          "bash-execute": 1
+        },
+        "fallback": false,
+        "tokens": 21709,
+        "model_calls": 4
+      },
+      "ergo": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-info": 1,
+          "file_ops-write": 1,
+          "file_ops-read": 1
+        },
+        "fallback": false,
+        "tokens": 19363,
+        "model_calls": 4
+      },
+      "hy4-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-info": 1,
+          "bash-execute": 1,
+          "file_ops-write": 1,
+          "file_ops-read": 1
+        },
+        "fallback": false,
+        "tokens": 25272,
+        "model_calls": 5
+      },
+      "nemochonk-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-info": 2,
+          "bash-execute": 1,
+          "file_ops-write": 1,
+          "reader-read": 1
+        },
+        "fallback": false,
+        "tokens": 31195,
+        "model_calls": 6
+      },
+      "nemochonk-nano": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-info": 1,
+          "file_ops-write": 1,
+          "reader-read": 1
+        },
+        "fallback": false,
+        "tokens": 20683,
+        "model_calls": 4
+      }
+    },
+    "E5_find_and_edit": {
+      "claude-haiku-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-grep": 1,
+          "file_ops-read": 1,
+          "file_ops-edit": 1
+        },
+        "fallback": false,
+        "tokens": 40251,
+        "model_calls": 4
+      },
+      "claude-sonnet-5.5": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-grep": 1,
+          "file_ops-read": 1,
+          "file_ops-edit": 1
+        },
+        "fallback": false,
+        "tokens": 37147,
+        "model_calls": 4
+      },
+      "deepseek-v4.1-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-grep": 1,
+          "fs-tree": 1,
+          "file_ops-read": 1,
+          "file_ops-edit": 1
+        },
+        "fallback": false,
+        "tokens": 22199,
+        "model_calls": 4
+      },
+      "ergo": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-tree": 1,
+          "fs-grep": 2,
+          "file_ops-read": 2,
+          "file_ops-edit": 1,
+          "bash-execute_command": 1
+        },
+        "fallback": false,
+        "tokens": 31461,
+        "model_calls": 6
+      },
+      "hy4-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-grep": 1,
+          "file_ops-read": 1,
+          "file_ops-edit": 1
+        },
+        "fallback": false,
+        "tokens": 20375,
+        "model_calls": 4
+      },
+      "nemochonk-flash": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-grep": 1,
+          "file_ops-read": 1,
+          "file_ops-edit": 1
+        },
+        "fallback": false,
+        "tokens": 20772,
+        "model_calls": 4
+      },
+      "nemochonk-nano": {
+        "passed": true,
+        "diff_correct": true,
+        "tool_calls_by_name": {
+          "fs-grep": 1,
+          "file_ops-read": 1,
+          "file_ops-edit": 1
+        },
+        "fallback": false,
+        "tokens": 20954,
+        "model_calls": 4
+      }
+    }
+  }
+}

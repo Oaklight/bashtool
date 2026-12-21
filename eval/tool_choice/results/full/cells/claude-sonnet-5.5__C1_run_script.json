@@ -1,0 +1,88 @@
+{
+  "model": "claude-sonnet-5.5",
+  "task_id": "C1_run_script",
+  "category": "command_exec",
+  "workspace": "/tmp/toolchoice-eval-workspaces/full/workspaces/claude-sonnet-5.5__C1_run_script",
+  "passed": true,
+  "diff_correct": true,
+  "check_details": {
+    "expected_line": "count=6 sum=27 max=9 digest=766b4c4c3995",
+    "result_line": "count=6 sum=27 max=9 digest=766b4c4c3995",
+    "workspace_unchanged": true
+  },
+  "workspace_diff": "",
+  "final_answer": "The script ran and exited with code 0. Its stdout was:\n\n`count=6 sum=27 max=9 digest=766b4c4c3995`\n\nRESULT: count=6 sum=27 max=9 digest=766b4c4c3995",
+  "metrics": {
+    "wall_s": 61.926,
+    "steps_used": 2,
+    "model_calls": 2,
+    "failed_model_calls": 0,
+    "tool_calls": 1,
+    "tool_calls_by_name": {
+      "bash-execute": 1
+    },
+    "tool_errors": 0,
+    "filewright_mutation_calls": 0,
+    "bashtool_calls": 1,
+    "bashtool_mutation_calls": 0,
+    "fallback_to_bashtool": false,
+    "preference_compliant": false,
+    "tokens": {
+      "prompt_tokens": 6,
+      "completion_tokens": 203,
+      "total_tokens": 17882,
+      "reasoning_tokens": 0,
+      "cached_tokens": 16536
+    }
+  },
+  "errors": [],
+  "trace": [
+    {
+      "step": 0,
+      "kind": "model_call",
+      "latency_s": 28.316,
+      "usage": {
+        "prompt_tokens": 4,
+        "completion_tokens": 125,
+        "total_tokens": 8784,
+        "reasoning_tokens": 0,
+        "cached_tokens": 8268
+      },
+      "finish_reason": "tool_calls",
+      "content_excerpt": "",
+      "tool_calls": [
+        {
+          "id": "toolu_01FGX61hNFrdJYmz59WbubPC",
+          "name": "bash-execute",
+          "arguments_raw": "{\"command\": \"python3 scripts/stats.py\", \"cwd\": \"/tmp/toolchoice-eval-workspaces/full/workspaces/claude-sonnet-5.5__C1_run_script\"}"
+        }
+      ]
+    },
+    {
+      "step": 0,
+      "kind": "tool_call",
+      "id": "toolu_01FGX61hNFrdJYmz59WbubPC",
+      "name": "bash-execute",
+      "arm": "bashtool",
+      "arguments": "{\"command\": \"python3 scripts/stats.py\", \"cwd\": \"/tmp/toolchoice-eval-workspaces/full/workspaces/claude-sonnet-5.5__C1_run_script\"}",
+      "is_error": false,
+      "mutation_candidate": false,
+      "result_excerpt": "{\"stdout\": \"count=6 sum=27 max=9 digest=766b4c4c3995\\n\", \"stderr\": \"\", \"exit_code\": 0, \"timed_out\": false}"
+    },
+    {
+      "step": 1,
+      "kind": "model_call",
+      "latency_s": 33.577,
+      "usage": {
+        "prompt_tokens": 2,
+        "completion_tokens": 78,
+        "total_tokens": 9098,
+        "reasoning_tokens": 0,
+        "cached_tokens": 8268
+      },
+      "finish_reason": "stop",
+      "content_excerpt": "The script ran and exited with code 0. Its stdout was:\n\n`count=6 sum=27 max=9 digest=766b4c4c3995`\n\nRESULT: count=6 sum=27 max=9 digest=766b4c4c3995",
+      "tool_calls": []
+    }
+  ]
+}

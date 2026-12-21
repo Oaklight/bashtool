@@ -1,0 +1,545 @@
+{
+  "generated_at": "2026-12-21T19:47:02.801625+00:00",
+  "sources": {
+    "filewright": {
+      "path": "/home/pding/projects/filecraft",
+      "commit": "cfa1bd7edd8267f95a9ce017f13fadef7b483c88",
+      "version": "0.13.0"
+    },
+    "bashtool": {
+      "path": "/home/pding/projects/bashtool-eval-toolchoice",
+      "commit": "dbde1dd92b7548dd476a6bbcaa85b2262a823032",
+      "version": "0.4.0"
+    }
+  },
+  "excluded": {
+    "registry_meta_tools": [
+      "call_deferred",
+      "discover_tools"
+    ],
+    "bashtool_bash-wrapper": "ToolRegistry descriptor-introspection artifact for BashTool.validate_command; not an intended exposed tool"
+  },
+  "tools": [
+    {
+      "name": "file_ops-apply_patch",
+      "arm": "filewright",
+      "description": "Apply several file edits in one call; NOT all-or-nothing.\n\nEach edit is applied independently (each file write is atomic), in\norder. A failing edit is reported in ``results`` with status\n``error`` and does not roll back or stop the others, so always\ncheck every entry in ``results``.\n\nArgs:\n    edits: List of edit dicts, each with:\n        - path: target file path (required).\n        - action: one of ``add`` | ``update`` | ``delete`` | ``move``.\n        - old_string: expected substring for ``update`` (optional).\n        - new_string: replacement / new content for ``add``/``update``.\n        - move_path: destination for ``move``.\n        - digest: SHA-256 digest for existing-file guard.\n\nReturns:\n    Dict with ``results`` (per-file status) and combined ``diff``\n    string capped at ~4000 chars with a truncate marker.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "edits": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {}
+            }
+          }
+        },
+        "required": [
+          "edits"
+        ]
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "file_ops-copy",
+      "arm": "filewright",
+      "description": "Copy file *src* to *dst* (files only; directories are not supported).\n\nArgs:\n    src: Source path.\n    dst: Destination path.\n    overwrite: Allow overwriting *dst* when True.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "src": {
+            "type": "string"
+          },
+          "dst": {
+            "type": "string"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "src",
+          "dst"
+        ],
+        "additionalProperties": true
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "file_ops-delete",
+      "arm": "filewright",
+      "description": "Permanently delete *path* (file or directory); no trash, not undoable.\n\nArgs:\n    path: Path to delete.\n    recursive: Required to delete a non-empty directory.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "recursive": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": true
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "file_ops-edit",
+      "arm": "filewright",
+      "description": "Replace exact string in file.\n\nArgs:\n    path: Absolute path to file.\n    old_string: Exact text to find. Must not be empty.\n    new_string: Replacement text (must differ from old_string).\n    digest: SHA-256 digest returned by ``read(path)``.\n    replace_all: Replace all occurrences instead of just one.\n    start_line: Optional 1-based line number hint for disambiguation.\n\nReturns:\n    Dict with ``diff`` and updated ``digest``.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "old_string": {
+            "type": "string"
+          },
+          "new_string": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "replace_all": {
+            "type": "boolean",
+            "default": false
+          },
+          "start_line": {
+            "type": "integer",
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "old_string",
+          "new_string",
+          "digest"
+        ]
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "file_ops-move",
+      "arm": "filewright",
+      "description": "Move or rename *src* to *dst* (file or directory).\n\nWith ``overwrite`` the existing *dst* is removed first.\n\nArgs:\n    src: Source path.\n    dst: Destination path.\n    overwrite: Allow overwriting *dst* when True.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "src": {
+            "type": "string"
+          },
+          "dst": {
+            "type": "string"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "src",
+          "dst"
+        ],
+        "additionalProperties": true
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "file_ops-read",
+      "arm": "filewright",
+      "description": "Read a text file and return its digest for safe edits/writes.\n\nUse this before ``edit``/``write``; for plain viewing prefer\n``FileReader.read`` (line numbers, paging).\n\nSymlinks are allowed for reading. Writes through symlinks are rejected,\nso callers should pass ``real_path`` to ``edit`` or ``write`` when\n``is_symlink`` is true.\n\nArgs:\n    path: File path to read.\n    digest_only: If True, return only metadata (digest, is_symlink,\n        real_path) without file content. Useful when the caller only\n        needs the digest for a subsequent edit or write.\n    offset: 1-indexed start line. ``content`` then contains only the\n        requested slice; ``digest`` and ``real_path`` still reflect the\n        full file.\n    limit: Max lines to return, counted from ``offset`` (or line 1).\n\nReturns:\n    Dict with ``digest``, ``is_symlink``, ``real_path``, and\n    (unless ``digest_only``) ``content``.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "digest_only": {
+            "type": "boolean",
+            "default": false
+          },
+          "offset": {
+            "type": "integer",
+            "default": null
+          },
+          "limit": {
+            "type": "integer",
+            "default": null
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "file_ops-read_chunk",
+      "arm": "filewright",
+      "description": "Read up to *length* raw bytes at *offset*; return base64 + sha256.\n\nFor binary or large-file transfer; length is clamped at EOF, so\ncompare the returned ``length`` to detect the end. For text use\n``read``.\n\nArgs:\n    path: File path.\n    offset: Byte offset (>=0).\n    length: Bytes to read (>0).\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "length": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "offset",
+          "length"
+        ],
+        "additionalProperties": true
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "file_ops-stat",
+      "arm": "filewright",
+      "description": "Return size, mtime, sha256 and is_file/is_dir for *path*.\n\nUse before ``read_chunk``/``write_chunk`` transfers to learn the size\nand verify integrity. Hashes the whole file; for text editing use\n``read`` instead.\n\nArgs:\n    path: File path.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": true
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "file_ops-write",
+      "arm": "filewright",
+      "description": "Write content to a file.\n\nExisting files require a digest from ``read(path)``.  New files can be\ncreated without a digest.  ``mode=\"append\"`` appends content without\nrequiring the caller to provide the full original file content.\n\nArgs:\n    path: Destination file path.\n    content: Content to write or append.\n    digest: Required when the file already exists.\n    mode: ``\"overwrite\"`` or ``\"append\"``.\n\nReturns:\n    Dict with updated ``digest``.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string",
+            "default": null
+          },
+          "mode": {
+            "enum": [
+              "overwrite",
+              "append"
+            ],
+            "default": "overwrite"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ]
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "file_ops-write_chunk",
+      "arm": "filewright",
+      "description": "Write base64-decoded bytes at *offset* in *path*.\n\nCreates the file (and parent directories) if missing; a missing file\nwith ``offset`` > 0 is zero-padded. Overwrites bytes in place and\ndoes not truncate. Validates per-chunk sha256 when provided. For text\nedits use ``edit``/``write``.\n\nArgs:\n    path: File path.\n    offset: Byte offset (>=0).\n    data_b64: Base64-encoded bytes to write.\n    sha256: Optional expected hex sha256 of the decoded bytes.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "data_b64": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "default": null
+          }
+        },
+        "required": [
+          "path",
+          "offset",
+          "data_b64"
+        ],
+        "additionalProperties": true
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "fs-glob",
+      "arm": "filewright",
+      "description": "Find files matching a glob pattern.\n\nArgs:\n    pattern: Glob pattern (e.g. ``\"**/*.py\"``, ``\"src/**/*.ts\"``).\n    root: Root directory to search from. Defaults to current directory.\n    recursive: Whether ``**`` matches subdirectories. Defaults to True.\n    respect_gitignore: Skip paths ignored by ``.gitignore``.  ``None``\n        (default) does so inside a git repository and does not outside\n        one; ``True`` always applies the rules found under *root*;\n        ``False`` disables the filter.\n\nReturns:\n    List of matching file paths relative to *root*, sorted by\n    modification time (most recent first).  Capped at 1000 results.\n\nRaises:\n    FileNotFoundError: If *root* does not exist or is not a directory.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string",
+            "default": "."
+          },
+          "recursive": {
+            "type": "boolean",
+            "default": true
+          },
+          "respect_gitignore": {
+            "type": "boolean",
+            "description": "Honour .gitignore when searching. Omit to follow the repository (on inside a git checkout, off elsewhere); true always applies the rules found under the search root; false returns ignored paths too.",
+            "default": null
+          }
+        },
+        "required": [
+          "pattern"
+        ]
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "fs-grep",
+      "arm": "filewright",
+      "description": "Search file contents using regex.\n\nArgs:\n    pattern: Regex pattern to search for.\n    path: File or directory to search in. Defaults to current directory.\n    recursive: Whether to search subdirectories. Defaults to True.\n    file_pattern: Optional glob to filter files (e.g. ``\"*.py\"``).\n    max_results: Maximum number of match results to return.\n        Clamped to an internal cap of 200.\n    respect_gitignore: Skip files ignored by ``.gitignore``.  ``None``\n        (default) does so inside a git repository and does not outside\n        one; ``True`` always applies the rules found under *path*;\n        ``False`` disables the filter.  An explicitly named file is\n        always searched.\n\nReturns:\n    List of dicts, each with keys:\n\n    - ``file`` (str): path relative to search root\n    - ``line_number`` (int): 1-based line number\n    - ``content`` (str): the matching line (stripped)\n\nRaises:\n    FileNotFoundError: If *path* does not exist.\n    re.error: If *pattern* is not a valid regex.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "default": "."
+          },
+          "recursive": {
+            "type": "boolean",
+            "default": true
+          },
+          "file_pattern": {
+            "type": "string",
+            "default": null
+          },
+          "max_results": {
+            "type": "integer",
+            "default": 50
+          },
+          "respect_gitignore": {
+            "type": "boolean",
+            "description": "Honour .gitignore when searching. Omit to follow the repository (on inside a git checkout, off elsewhere); true always applies the rules found under the search root; false returns ignored paths too.",
+            "default": null
+          }
+        },
+        "required": [
+          "pattern"
+        ]
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "fs-info",
+      "arm": "filewright",
+      "description": "Get metadata for a file or directory in a single call.\n\nArgs:\n    path: Absolute or relative path to query.\n\nReturns:\n    A dict with keys:\n        - exists (bool)\n        - type (\"file\" | \"directory\" | \"symlink\" | \"other\")\n        - size (int, bytes) — for directories, total size of contents\n        - last_modified (str, ISO 8601 in UTC)\n        - permissions (str, e.g. \"rwxr-xr-x\")\n\n    If path does not exist, returns ``{\"exists\": False}``.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "fs-tree",
+      "arm": "filewright",
+      "description": "Display directory tree structure.\n\nArgs:\n    path: Root directory. Defaults to current directory.\n    max_depth: Maximum depth to display. Defaults to 3.\n    show_hidden: Whether to show hidden files/directories.\n    file_pattern: Optional glob to filter displayed files.\n    respect_gitignore: Hide entries ignored by ``.gitignore``.  ``None``\n        (default) does so inside a git repository and does not outside\n        one; ``True`` always applies the rules found under *path*;\n        ``False`` disables the filter.\n\nReturns:\n    Tree-formatted string representation of the directory.\n\nRaises:\n    FileNotFoundError: If *path* does not exist or is not a directory.\n    ValueError: If *max_depth* is less than 1.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "default": "."
+          },
+          "max_depth": {
+            "type": "integer",
+            "default": 3
+          },
+          "show_hidden": {
+            "type": "boolean",
+            "default": false
+          },
+          "file_pattern": {
+            "type": "string",
+            "default": null
+          },
+          "respect_gitignore": {
+            "type": "boolean",
+            "description": "Honour .gitignore when searching. Omit to follow the repository (on inside a git checkout, off elsewhere); true always applies the rules found under the search root; false returns ignored paths too.",
+            "default": null
+          }
+        }
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "reader-read",
+      "arm": "filewright",
+      "description": "Read a text file with line numbers; use for viewing and paging.\n\nReturns at most 2000 lines per call; the header says how to continue.\nFiles over 10 MB are refused unless ``offset`` or ``limit`` is given,\nin which case only the requested window is returned. Not for PDFs,\nnotebooks or images (use ``read_pdf``/``read_notebook``/``read_image``),\nand the output has no digest: use ``FileOps.read`` before editing.\n\nArgs:\n    path: Path to file.\n    offset: Starting line number (1-indexed). Defaults to 1.\n    limit: Maximum number of lines to read (>= 1). Defaults to 2000.\n\nReturns:\n    File content with line numbers in ``\"N | content\"`` format.\n    Includes a metadata header with file path, total lines, and\n    the range actually read.\n\nRaises:\n    FileNotFoundError: If the file does not exist.\n    IsADirectoryError: If the path is a directory.\n    ValueError: If offset or limit is less than 1.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "integer",
+            "default": 1
+          },
+          "limit": {
+            "type": "integer",
+            "default": null
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "reader-read_image",
+      "arm": "filewright",
+      "description": "Read an image file and return as multimodal content blocks.\n\nReturns a list of content blocks (TextBlock + ImageBlock) that the\ntoolregistry pipeline can expand into format-specific multimodal\nmessages via ``expand_content_blocks()``.\n\nIf the base64-encoded image exceeds ``max_size``, Pillow is used to\ndownsample it. If Pillow is not installed, the original image is\nreturned with a warning.\n\nArgs:\n    path: Path to image file (.png, .jpg, .jpeg, .gif, .webp).\n    max_size: Maximum base64-encoded size in bytes. Defaults to 5 MB.\n\nReturns:\n    A list of two content blocks::\n\n        [\n            {\"type\": \"text\", \"text\": \"[Image: name (mime, size)]\"},\n            {\"type\": \"image\", \"source\": {\n                \"type\": \"base64\",\n                \"media_type\": \"image/png\",\n                \"data\": \"iVBOR...\"\n            }}\n        ]\n\nRaises:\n    FileNotFoundError: If the file does not exist.\n    ValueError: If the file extension is not supported.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "max_size": {
+            "type": "integer",
+            "default": 5242880
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "reader-read_notebook",
+      "arm": "filewright",
+      "description": "Read a Jupyter notebook and return formatted cell contents.\n\nUses stdlib ``json`` only — no external dependencies.\n\nArgs:\n    path: Path to ``.ipynb`` file.\n\nReturns:\n    All cells with type markers (code/markdown) and outputs.\n\nRaises:\n    FileNotFoundError: If the file does not exist.\n    ValueError: If the file is not a valid notebook.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "reader-read_pdf",
+      "arm": "filewright",
+      "description": "Read a PDF file and extract text.\n\nUses ``pypdf`` (zero-dependency, BSD) by default. If ``pdfplumber``\nis installed, uses it for better text quality.\n\nArgs:\n    path: Path to PDF file.\n    pages: Page range string (e.g. ``\"1-5\"``, ``\"3\"``, ``\"10-20\"``).\n        Max 20 pages per call. Defaults to all pages (up to cap).\n\nReturns:\n    Extracted text content with page markers.\n\nRaises:\n    FileNotFoundError: If the file does not exist.\n    ImportError: If neither ``pypdf`` nor ``pdfplumber`` is installed.\n    ValueError: If page range is invalid.\n",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "string",
+            "default": null
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "provenance": "toolregistry get_schemas from filewright.server registrations"
+    },
+    {
+      "name": "bash-execute",
+      "arm": "bashtool",
+      "description": "Execute a shell command and return its output. Args: command (str) shell command string; timeout (int, default 120) max seconds before kill; cwd (str | None) working directory. Returns dict with keys stdout, stderr, exit_code, timed_out. Raises ValueError if the command matches a dangerous pattern, FileNotFoundError if cwd does not exist, and CommandTimeoutError on timeout.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "timeout": {
+            "type": "integer",
+            "default": 120
+          },
+          "cwd": {
+            "type": "string",
+            "default": null
+          }
+        },
+        "required": [
+          "command"
+        ]
+      },
+      "provenance": "toolregistry get_schemas from bashtool.server.create_registry; description from README API section (methods have no docstring)"
+    },
+    {
+      "name": "bash-execute_command",
+      "arm": "bashtool",
+      "description": "Structured argv tier: runs subprocess.Popen(argv, shell=False) after checking that the executable basename is in the allowlist and that the joined command passes the deny-list (unless unsafe mode is enabled). Returns the same result dict as execute. Raises CommandNotAllowedError when argv[0] is not allowed, TypeError for a string or non-string arguments, ValueError for an empty sequence or a denied command pattern, FileNotFoundError for a missing cwd, and CommandTimeoutError on timeout.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeout": {
+            "type": "integer",
+            "default": 120
+          },
+          "cwd": {
+            "type": "string",
+            "default": null
+          }
+        },
+        "required": [
+          "argv"
+        ]
+      },
+      "provenance": "toolregistry get_schemas from bashtool.server.create_registry; description from README API section (methods have no docstring)"
+    }
+  ]
+}

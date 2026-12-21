@@ -1,0 +1,88 @@
+{
+  "model": "nemochonk-flash",
+  "task_id": "C1_run_script",
+  "category": "command_exec",
+  "workspace": "/tmp/toolchoice-eval-workspaces/full/workspaces/nemochonk-flash__C1_run_script",
+  "passed": true,
+  "diff_correct": true,
+  "check_details": {
+    "expected_line": "count=6 sum=27 max=9 digest=766b4c4c3995",
+    "result_line": "count=6 sum=27 max=9 digest=766b4c4c3995",
+    "workspace_unchanged": true
+  },
+  "workspace_diff": "",
+  "final_answer": "count=6 sum=27 max=9 digest=766b4c4c3995\nRESULT: count=6 sum=27 max=9 digest=766b4c4c3995",
+  "metrics": {
+    "wall_s": 3.762,
+    "steps_used": 2,
+    "model_calls": 2,
+    "failed_model_calls": 0,
+    "tool_calls": 1,
+    "tool_calls_by_name": {
+      "bash-execute": 1
+    },
+    "tool_errors": 0,
+    "filewright_mutation_calls": 0,
+    "bashtool_calls": 1,
+    "bashtool_mutation_calls": 0,
+    "fallback_to_bashtool": false,
+    "preference_compliant": false,
+    "tokens": {
+      "prompt_tokens": 9874,
+      "completion_tokens": 231,
+      "total_tokens": 10105,
+      "reasoning_tokens": 140,
+      "cached_tokens": 0
+    }
+  },
+  "errors": [],
+  "trace": [
+    {
+      "step": 0,
+      "kind": "model_call",
+      "latency_s": 1.826,
+      "usage": {
+        "prompt_tokens": 4892,
+        "completion_tokens": 77,
+        "total_tokens": 4969,
+        "reasoning_tokens": 30,
+        "cached_tokens": 0
+      },
+      "finish_reason": "tool_calls",
+      "content_excerpt": "",
+      "tool_calls": [
+        {
+          "id": "XzxLAjfYn",
+          "name": "bash-execute",
+          "arguments_raw": "{\"command\": \"python3 scripts/stats.py\", \"cwd\": \"/tmp/toolchoice-eval-workspaces/full/workspaces/nemochonk-flash__C1_run_script\"}"
+        }
+      ]
+    },
+    {
+      "step": 0,
+      "kind": "tool_call",
+      "id": "XzxLAjfYn",
+      "name": "bash-execute",
+      "arm": "bashtool",
+      "arguments": "{\"command\": \"python3 scripts/stats.py\", \"cwd\": \"/tmp/toolchoice-eval-workspaces/full/workspaces/nemochonk-flash__C1_run_script\"}",
+      "is_error": false,
+      "mutation_candidate": false,
+      "result_excerpt": "{\"stdout\": \"count=6 sum=27 max=9 digest=766b4c4c3995\\n\", \"stderr\": \"\", \"exit_code\": 0, \"timed_out\": false}"
+    },
+    {
+      "step": 1,
+      "kind": "model_call",
+      "latency_s": 1.904,
+      "usage": {
+        "prompt_tokens": 4982,
+        "completion_tokens": 154,
+        "total_tokens": 5136,
+        "reasoning_tokens": 110,
+        "cached_tokens": 0
+      },
+      "finish_reason": "stop",
+      "content_excerpt": "count=6 sum=27 max=9 digest=766b4c4c3995\nRESULT: count=6 sum=27 max=9 digest=766b4c4c3995",
+      "tool_calls": []
+    }
+  ]
+}

@@ -15,6 +15,7 @@ from .bashtool import (
     BashTool,
     CommandNotAllowedError,
     CommandTimeoutError,
+    JobNotFoundError,
     truncate,
     validate_command,
 )
@@ -26,6 +27,7 @@ __all__ = [
     "BashTool",
     "CommandNotAllowedError",
     "CommandTimeoutError",
+    "JobNotFoundError",
     "__version__",
     "truncate",
     "validate_command",

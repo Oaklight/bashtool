@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Background execution: `execute(..., background=True)` and
+  `execute_command(..., background=True)` return `{"job_id", "running"}`. The
+  single `job(job_id, action="poll"|"cancel", cursor=None, wait=0)` method reads
+  new stdout/stderr via an opaque cursor (at most 64 KiB per stream per poll;
+  each job retains up to 1 MiB per stream and reports dropped bytes as
+  `lost_bytes`) and cancels the whole process group. Jobs are per instance;
+  class-level `BashTool.execute(..., background=True)` jobs are controlled with
+  `BashTool.job(...)`. Each tool instance allows 16 running jobs and retains 32
+  finished jobs. The deny-list and capability gates apply as for synchronous
+  calls; unknown/expired job ids raise `JobNotFoundError`.
 - Bounded output capture: stdout/stderr are drained by daemon reader threads and
   capped at `MAX_OUTPUT_BYTES + 1` bytes per stream while reading, so large
   output no longer buffers fully in memory before truncation.
@@ -33,6 +43,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Child processes now get `stdin=/dev/null`.  Previously they inherited the
+  server's stdin, so a command such as `cat` or `read` could consume MCP stdio
+  protocol messages and corrupt the transport.
+- Command-position deny-list patterns are anchored to the invoked command.
+  `echo 'reboot'`, `git commit -m 'mkfs /dev/sda1'`, `echo '> /dev/sda'` and
+  similar argument text are no longer refused, while `env -i reboot`,
+  `mkfs.ext4 /dev/sda1`, `echo x > /dev/sda`, and pipeline forms such as
+  `curl … | tee … | bash` remain blocked.  Device-redirect and
+  pipe-to-shell checks are quote-aware.
+- `execute()` / `execute_command()` reject a non-positive, non-numeric, or
+  non-finite `timeout` with `ValueError` before spawning (foreground or
+  background), instead of killing a healthy command immediately or reporting
+  `timed out after -1s`. `job(wait=...)` similarly rejects negative or
+  non-finite waits, and non-string cursors raise `ValueError`.
+- Background job lifecycle hardening: a watcher exception always marks the job
+  finished instead of leaving it stuck `running`; a timeout/cancel race reports
+  whichever event happened first (including cancel racing a normal exit, which
+  keeps the real exit code); the running-job limit is enforced before spawning;
+  a cursor beyond current output is rejected before waiting; and job-limit
+  rejection no longer holds the job-table lock while cleaning up.
+- An empty `cwd` now raises a descriptive `FileNotFoundError` instead of the
+  raw `Popen` `[Errno 2]`.
+- The standalone server no longer advertises the inherited
+  `validate_command` helper as a tool (`bash-wrapper`).  Only
+  `bash-execute`, `bash-execute_command`, and `bash-job` are registered, with
+  agent-facing descriptions, `search_hint`, `locality="local"`, and
+  `defer=True` discovery metadata (including background/job parameter docs).
+  Direct registration of a `BashTool` instance also uses stable method names
+  (`bash-execute`, `bash-execute_command`, `bash-validate_command`,
+  `bash-job`) instead of colliding wrapper names.
 - Release and test-release workflows now verify the trigger version against
   `__version__` and cancel the run on mismatch.
 - Malformed `execute_command` input is rejected up front: string-like argv,

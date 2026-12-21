@@ -23,17 +23,20 @@ When used as a git submodule mounted at ``_vendor/bashtool/``::
 
 from __future__ import annotations
 
+import atexit
 import contextlib
+import math
 import os
 import posixpath
 import re
+import secrets
 import shlex
 import signal
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
 _UNSAFE_WARNED = False
@@ -60,6 +63,10 @@ def _is_unsafe_mode() -> bool:
 
 class CommandNotAllowedError(PermissionError):
     """Raised when a call is refused by a capability gate or allowlist."""
+
+
+class JobNotFoundError(KeyError):
+    """Raised when a ``job_id`` is unknown, expired, or from another tool."""
 
 
 # Maximum bytes kept for stdout / stderr to prevent memory exhaustion.
@@ -113,63 +120,72 @@ def _normalize_executable(value: str) -> str:
 # ---------------------------------------------------------------------------
 # Each entry is (compiled_regex, human-readable reason).
 # Patterns are checked against *each segment* of the command after splitting
-# on shell operators (&&, ||, ;, |).
+# on shell operators (&&, ||, ;, |).  Command-position patterns are anchored
+# so dangerous-looking text inside an argument (``echo 'reboot'``,
+# ``git commit -m 'mkfs /dev/sda1'``) is not mistaken for a command.
+
+#: Prefix shared by command-position patterns: optional wrapper commands,
+#: then ``VAR=value`` assignments, then the command word.  Wrappers with
+#: options (``env -i``, ``nice -n 5``, …) are handled structurally by
+#: :func:`_command_name` instead.
+_COMMAND_START = (
+    r"^\s*(?:(?:sudo|doas|command|builtin|nohup|time)\s+)*"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
+)
+
+#: Commands that are refused whenever they are the invoked command word,
+#: even behind a wrapper chain.
+_COMMAND_NAME_REASONS = {
+    "halt": "System halt",
+    "mkfs": "Filesystem formatting",
+    "poweroff": "System shutdown",
+    "reboot": "System reboot",
+    "shutdown": "System shutdown",
+}
 
 DANGER_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     # -- Destructive filesystem operations --
     # ``rm`` is judged structurally by ``_segment_is_dangerous_rm``: a regex
     # could not merge split flags and matched ``rm -rf /`` inside quoted
     # arguments (#6).
-    (re.compile(r"\bmkfs\b"), "Filesystem formatting"),
-    (re.compile(r"\bdd\s+.*\bif="), "Raw disk image write"),
-    (re.compile(r">\s*/dev/sd[a-z]"), "Device overwrite"),
+    (re.compile(_COMMAND_START + r"mkfs(?:\.[A-Za-z0-9_]+)?(?:\s|$)"), "Filesystem formatting"),
+    (re.compile(_COMMAND_START + r"dd\s+.*\bif="), "Raw disk image write"),
     # -- Privilege escalation --
-    (re.compile(r"\bsu\s+-"), "User switching via su"),
+    (re.compile(_COMMAND_START + r"su\s+-"), "User switching via su"),
     (
-        re.compile(r"\bchmod\s+.*-[a-zA-Z]*R.*\b777\b.*\s+/"),
+        re.compile(_COMMAND_START + r"chmod\s+.*-[a-zA-Z]*R.*\b777\b.*\s+/"),
         "Recursive world-writable permission on root",
     ),
-    (re.compile(r"\bchown\s+.*-[a-zA-Z]*R"), "Recursive ownership change"),
+    (re.compile(_COMMAND_START + r"chown\s+.*-[a-zA-Z]*R"), "Recursive ownership change"),
     # -- Code injection --
     # Only when eval/exec *is the command*, not a substring of someone
     # else's argument: ``find -exec`` and ``grep eval`` are routine and were
     # refused by the previous unanchored patterns (#191).
     (
-        re.compile(
-            r"^\s*(?:(?:sudo|command|builtin)\s+)*"
-            r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
-            r"eval(?:\s|$)"
-        ),
+        re.compile(_COMMAND_START + r"eval(?:\s|$)"),
         "Arbitrary code evaluation",
     ),
     (
-        re.compile(
-            r"^\s*(?:(?:sudo|command|builtin)\s+)*"
-            r"(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*"
-            r"exec(?:\s|$)"
-        ),
+        re.compile(_COMMAND_START + r"exec(?:\s|$)"),
         "Process replacement via exec",
     ),
     # -- Fork bomb --
     (re.compile(r":\(\)\s*\{.*:\|:.*\}"), "Fork bomb"),
     # -- Git destructive operations --
-    (re.compile(r"\bgit\s+push\s+.*--force\b"), "Force push"),
-    (re.compile(r"\bgit\s+reset\s+--hard\b"), "Hard reset"),
-    (re.compile(r"\bgit\s+clean\s+.*-[a-zA-Z]*f"), "Force clean"),
+    (re.compile(_COMMAND_START + r"git\s+push\s+.*--force\b"), "Force push"),
+    (re.compile(_COMMAND_START + r"git\s+reset\s+--hard\b"), "Hard reset"),
+    (re.compile(_COMMAND_START + r"git\s+clean\s+.*-[a-zA-Z]*f"), "Force clean"),
     # -- System control --
-    (re.compile(r"\bshutdown\b"), "System shutdown"),
-    (re.compile(r"\breboot\b"), "System reboot"),
-    (re.compile(r"\bhalt\b"), "System halt"),
-    (re.compile(r"\bkill\s+.*-9\s+1\b"), "Killing init process"),
+    (
+        re.compile(_COMMAND_START + r"(?:shutdown|reboot|halt|poweroff)\b"),
+        "System shutdown",
+    ),
+    (re.compile(_COMMAND_START + r"kill\s+.*-9\s+1\b"), "Killing init process"),
 ]
 
-# Patterns that must see the *whole* command: splitting on ``|`` would tear
-# them apart.  The fork bomb contains pipes of its own, and pipe-to-shell
-# needs both sides of the pipe.
-_PIPE_EXEC_RE = re.compile(r"\b(?:curl|wget)\b.*\|\s*(?:bash|sh|zsh|dash)\b")
+# The fork bomb contains pipes of its own, so it must see the whole command.
 _FORK_BOMB_RE = re.compile(r":\(\)\s*\{.*:\|:.*\}")
 _FULL_COMMAND_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (_PIPE_EXEC_RE, "pipe-to-shell execution detected"),
     (_FORK_BOMB_RE, "Fork bomb"),
 ]
 
@@ -435,6 +451,92 @@ def _split_segments(command: str) -> list[str]:
     return segments
 
 
+def _has_unquoted_device_redirect(segment: str) -> bool:
+    """Whether *segment* redirects output to a raw ``/dev/sd*`` device.
+
+    The redirect operator is only special outside quotes, so ``echo
+    '> /dev/sda'`` is text while ``echo x > /dev/sda`` is a device
+    overwrite.  Quote state is tracked the same way as
+    :func:`_split_segments`.
+
+    Args:
+        segment: One shell segment.
+
+    Returns:
+        True when an unquoted ``>``/``>>`` targets ``/dev/sd[a-z]``.
+    """
+    index = 0
+    in_single_quote = False
+    in_double_quote = False
+    while index < len(segment):
+        char = segment[index]
+        if in_single_quote:
+            in_single_quote = char != "'"
+        elif in_double_quote:
+            in_double_quote = char != '"'
+        elif char == "'":
+            in_single_quote = True
+        elif char == '"':
+            in_double_quote = True
+        elif char == "\\":
+            index += 1
+        elif char == ">" and re.match(r">{1,2}\s*/dev/sd[a-z]", segment[index:]):
+            return True
+        index += 1
+    return False
+
+
+def _has_pipe_to_shell(command: str) -> bool:
+    """Whether *command* pipes ``curl``/``wget`` output into a shell.
+
+    The check is quote-aware: ``echo 'curl x | bash'`` is text, while
+    ``curl x | sudo bash`` is a pipe into a shell.  ``||`` is a command
+    separator, not a pipe.
+
+    Args:
+        command: The raw command string.
+
+    Returns:
+        True when a pipe's left command is ``curl``/``wget`` and its right
+        command is a shell.
+    """
+    index = 0
+    segment_start = 0
+    pipeline_has_fetch = False
+    in_single_quote = False
+    in_double_quote = False
+    while index < len(command):
+        char = command[index]
+        if in_single_quote:
+            in_single_quote = char != "'"
+        elif in_double_quote:
+            in_double_quote = char != '"'
+        elif char == "'":
+            in_single_quote = True
+        elif char == '"':
+            in_double_quote = True
+        elif char == "\\":
+            index += 1
+        elif command.startswith("||", index):
+            index += 1
+            segment_start = index + 1
+            pipeline_has_fetch = False
+        elif char == "|":
+            left = command[segment_start:index]
+            right = command[index + 1 :].lstrip("& \t")
+            left_name = _command_name(_strip_group_wrappers(_join_continuations(left)))
+            right_name = _command_name(_strip_group_wrappers(_join_continuations(right)))
+            pipeline_has_fetch = pipeline_has_fetch or left_name in {"curl", "wget"}
+            if pipeline_has_fetch and right_name in _SHELLS:
+                return True
+            segment_start = index + 1
+        elif char in ";&\n":
+            segment_start = index + 1
+            pipeline_has_fetch = False
+        index += 1
+    return False
+
+
 def _tokenize(segment: str) -> list[str]:
     """Split a shell segment into words, tolerating unbalanced quotes."""
     try:
@@ -492,6 +594,27 @@ def _skip_command_prefix(words: list[str]) -> int:
         while index < len(words) and _ASSIGNMENT_RE.fullmatch(words[index]):
             index += 1
     return index
+
+
+def _command_tail(segment: str) -> str:
+    """Return *segment* from its resolved command word onward.
+
+    Wrapper options (``env -i``, ``nice -n 5``, ``timeout 5``, …) are
+    removed so command-position patterns also see the real command.  The
+    original word boundaries are preserved with shell quoting.
+
+    Args:
+        segment: One shell segment.
+
+    Returns:
+        The command and its arguments, or an empty string when the segment
+        has no command word.
+    """
+    words = _tokenize(segment)
+    start = _skip_command_prefix(words)
+    if start >= len(words):
+        return ""
+    return " ".join(shlex.quote(word) for word in words[start:])
 
 
 def _rm_is_dangerous(
@@ -808,6 +931,8 @@ def _validate(command: str, depth: int) -> None:
     for pattern, reason in _FULL_COMMAND_PATTERNS:
         if pattern.search(command):
             raise ValueError(f"Dangerous command blocked: {reason}")
+    if _has_pipe_to_shell(command):
+        raise ValueError("Dangerous command blocked: pipe-to-shell execution detected")
 
     # 2. Segment by shell operators and check each part
     segments = _split_segments(command)
@@ -815,6 +940,8 @@ def _validate(command: str, depth: int) -> None:
         stripped = _strip_group_wrappers(_join_continuations(segment))
         if not stripped:
             continue
+        if _has_unquoted_device_redirect(stripped):
+            raise ValueError("Dangerous command blocked: Device overwrite")
         if _segment_is_dangerous_rm(stripped, depth):
             raise ValueError(
                 "Dangerous command blocked: Recursive forced deletion of "
@@ -830,11 +957,18 @@ def _validate(command: str, depth: int) -> None:
             raise ValueError("Dangerous command blocked: Arbitrary code evaluation")
         if command_name == "exec":
             raise ValueError("Dangerous command blocked: Process replacement via exec")
+        if command_name is not None:
+            reason = _COMMAND_NAME_REASONS.get(command_name)
+            if reason is None and command_name.startswith("mkfs."):
+                reason = "Filesystem formatting"
+            if reason is not None:
+                raise ValueError(f"Dangerous command blocked: {reason}")
         payload = _shell_c_payload(_tokenize(stripped))
         if payload is not None and depth < _MAX_SHELL_C_DEPTH:
             _validate(payload, depth + 1)
+        command_tail = _command_tail(stripped)
         for pattern, reason in DANGER_PATTERNS:
-            if pattern.search(stripped):
+            if pattern.search(stripped) or (command_tail and pattern.search(command_tail)):
                 raise ValueError(f"Dangerous command blocked: {reason}")
 
 
@@ -1042,8 +1176,345 @@ def _validate_cwd(cwd: str | None) -> None:
     """Raise ``FileNotFoundError`` unless *cwd* is an existing directory."""
     if cwd is None:
         return
-    if not Path(cwd).is_dir():
-        raise FileNotFoundError(f"Working directory does not exist: {cwd}")
+    if not cwd or not Path(cwd).is_dir():
+        raise FileNotFoundError(f"Working directory does not exist or is not a directory: {cwd}")
+
+
+def _validate_timeout(timeout: int | float) -> None:
+    """Raise ``ValueError`` unless *timeout* is a positive number of seconds.
+
+    ``subprocess.wait(timeout=0)`` kills an otherwise healthy command
+    immediately, and a negative value reports a nonsensical
+    ``timed out after -1s``.  Both are caller errors, so reject them before
+    the process is spawned.
+
+    Args:
+        timeout: Requested wall-clock limit.
+
+    Raises:
+        ValueError: If *timeout* is not a positive number.
+    """
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ValueError(f"timeout must be a positive number of seconds, got {timeout!r}")
+    try:
+        valid = math.isfinite(timeout) and timeout > 0
+    except OverflowError:
+        valid = False
+    if not valid:
+        raise ValueError(f"timeout must be a positive number of seconds, got {timeout!r}")
+
+
+def _popen(command: str | Sequence[str], *, shell: bool, cwd: str | None) -> subprocess.Popen:
+    """Validate *cwd* and spawn *command* in its own session with piped output."""
+    _validate_cwd(cwd)
+    return subprocess.Popen(
+        command,
+        shell=shell,
+        # A tool call is non-interactive.  Inheriting the parent's stdin lets
+        # a child consume the JSON-RPC stream when the server uses stdio
+        # transport, so hand it an immediate EOF instead.
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        # Own session ⇒ own process group ⇒ timeout kills the whole tree.
+        start_new_session=os.name == "posix",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Asynchronous jobs
+# ---------------------------------------------------------------------------
+
+#: Bytes retained per stream for a running or finished job.  Older output is
+#: dropped and reported through the ``lost_bytes`` field of :meth:`BashTool.job`.
+MAX_JOB_BUFFER_BYTES = 1_048_576  # 1 MiB
+#: Jobs that may run at once per :class:`BashTool`.
+MAX_RUNNING_JOBS = 16
+#: Finished jobs kept for polling; the oldest are forgotten first.
+MAX_FINISHED_JOBS = 32
+_CANCEL_WAIT_SECONDS = 5.0
+_MAX_POLL_WAIT = 30.0
+_STREAM_KEYS = ("stdout", "stderr")
+
+
+class _Stream:
+    """Output of one pipe: the retained tail plus its absolute start offset."""
+
+    def __init__(self) -> None:
+        self.buf = bytearray()
+        self.base = 0  # absolute offset of ``buf[0]``
+
+    @property
+    def total(self) -> int:
+        return self.base + len(self.buf)
+
+    def append(self, chunk: bytes, cap: int) -> None:
+        self.buf.extend(chunk)
+        excess = len(self.buf) - cap
+        if excess > 0:
+            del self.buf[:excess]
+            self.base += excess
+
+
+class _Job:
+    """A background process with independently incremental stdout/stderr."""
+
+    def __init__(self, proc: subprocess.Popen, label: str, timeout: float, cap: int) -> None:
+        self.id = secrets.token_hex(4)
+        self.proc = proc
+        self.label = label
+        self.timeout = timeout
+        self.cap = cap
+        self.streams = {"stdout": _Stream(), "stderr": _Stream()}
+        self.cond = threading.Condition()
+        self.done = False
+        self.timed_out = False
+        self.cancelled = False
+        self.finished_at = 0.0
+
+    def _read(self, key: str, pipe) -> None:
+        read = getattr(pipe, "read1", pipe.read)
+        try:
+            while True:
+                chunk = read(8192)
+                if not chunk:
+                    break
+                with self.cond:
+                    self.streams[key].append(chunk, self.cap)
+                    self.cond.notify_all()
+        except (OSError, ValueError):
+            pass
+        finally:
+            with contextlib.suppress(Exception):
+                pipe.close()
+
+    def start(self) -> None:
+        readers = [
+            threading.Thread(target=self._read, args=(key, pipe), daemon=True)
+            for key, pipe in (("stdout", self.proc.stdout), ("stderr", self.proc.stderr))
+            if pipe is not None
+        ]
+        for thread in readers:
+            thread.start()
+        threading.Thread(target=self._watch, args=(readers,), daemon=True).start()
+
+    def _watch(self, readers: list[threading.Thread]) -> None:
+        try:
+            try:
+                self.proc.wait(timeout=self.timeout)
+            except subprocess.TimeoutExpired:
+                with self.cond:
+                    self.timed_out = not self.cancelled
+                _kill_process_tree(self.proc)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self.proc.wait(timeout=1.0)
+            # The shell is gone; sweep anything it left in the group so a job
+            # never leaks background descendants.
+            if os.name == "posix":
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+            deadline = time.monotonic() + 1.0
+            for thread in readers:
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        except Exception:  # pragma: no cover - defensive cleanup
+            with contextlib.suppress(Exception):
+                _kill_process_tree(self.proc, grace=0.1)
+            with contextlib.suppress(Exception):
+                self.proc.wait(timeout=1.0)
+            raise
+        finally:
+            with self.cond:
+                self.done = True
+                self.finished_at = time.monotonic()
+                self.cond.notify_all()
+            with _LIVE_JOBS_LOCK:
+                _LIVE_JOBS.discard(self)
+
+    def wait(self, timeout: float | None) -> bool:
+        with self.cond:
+            return self.cond.wait_for(lambda: self.done, timeout=timeout)
+
+    def cancel(self) -> None:
+        with self.cond:
+            if self.done:
+                return
+            # If the timeout already fired, keep reporting timed_out; if the
+            # process already exited, let the watcher publish its real exit
+            # code.  Whichever event won the race is what the caller sees.
+            if not self.timed_out and self.proc.poll() is None:
+                self.cancelled = True
+        _kill_process_tree(self.proc)
+        self.wait(_CANCEL_WAIT_SECONDS)
+
+    def snapshot(self, offsets: tuple[int, int], max_bytes: int, wait: float = 0.0) -> dict:
+        """Return output past *offsets* (stdout, stderr); optionally wait for news."""
+        with self.cond:
+            # Reject a cursor beyond currently produced output before waiting,
+            # so a future cursor cannot block until output catches up to it
+            # and silently skip bytes.
+            for key, offset in zip(_STREAM_KEYS, offsets, strict=True):
+                if offset > self.streams[key].total:
+                    raise ValueError(f"cursor is beyond the output produced for {key}")
+            if wait > 0 and not self.done:
+                self.cond.wait_for(
+                    lambda: (
+                        self.done
+                        or any(
+                            self.streams[k].total > o
+                            for k, o in zip(_STREAM_KEYS, offsets, strict=True)
+                        )
+                    ),
+                    timeout=wait,
+                )
+            result: dict = {"job_id": self.id}
+            ends: list[int] = []
+            lost_total = 0
+            for key, offset in zip(_STREAM_KEYS, offsets, strict=True):
+                stream = self.streams[key]
+                if offset > stream.total:
+                    raise ValueError(f"cursor is beyond the output produced for {key}")
+                lost = max(0, stream.base - offset)
+                start = offset + lost
+                rel = start - stream.base
+                chunk = bytes(stream.buf[rel : rel + max_bytes])
+                if not (self.done and start + len(chunk) == stream.total):
+                    # Hold back a partial multi-byte character for the next poll.
+                    chunk = chunk[: _complete_utf8_length(chunk)]
+                result[key] = chunk.decode("utf-8", errors="replace")
+                ends.append(start + len(chunk))
+                lost_total += lost
+            result["cursor"] = f"{ends[0]}:{ends[1]}"
+            result["running"] = not self.done
+            if self.done:
+                code = self.proc.returncode
+                result["exit_code"] = (
+                    -1 if self.timed_out or self.cancelled or code is None else code
+                )
+            if self.timed_out:
+                result["timed_out"] = True
+            if self.cancelled:
+                result["cancelled"] = True
+            if lost_total:
+                result["lost_bytes"] = lost_total
+        return result
+
+
+def _complete_utf8_length(data: bytes) -> int:
+    """Length of *data* without a trailing incomplete UTF-8 sequence."""
+    for back in range(1, min(4, len(data)) + 1):
+        byte = data[-back]
+        if byte & 0xC0 == 0x80:  # continuation byte, keep looking for the lead
+            continue
+        need = 4 if byte >= 0xF0 else 3 if byte >= 0xE0 else 2 if byte >= 0xC0 else 1
+        return len(data) - back if need > back else len(data)
+    return len(data)
+
+
+_LIVE_JOBS: set[_Job] = set()
+_LIVE_JOBS_LOCK = threading.Lock()
+
+
+@atexit.register
+def _kill_live_jobs() -> None:  # pragma: no cover - interpreter shutdown
+    with _LIVE_JOBS_LOCK:
+        jobs = list(_LIVE_JOBS)
+    for job in jobs:
+        if job.proc.poll() is None:
+            with contextlib.suppress(Exception):
+                _kill_process_tree(job.proc, grace=0.1)
+
+
+class _JobTable:
+    """Bounded registry of background jobs for one :class:`BashTool`."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[str, _Job] = {}
+        self._starting = 0
+
+    def start(self, spawn: Callable[[], subprocess.Popen], label: str, timeout: float) -> _Job:
+        with self._lock:
+            running = sum(not j.done for j in self._jobs.values())
+            if running + self._starting >= MAX_RUNNING_JOBS:
+                raise RuntimeError(f"too many running jobs (max {MAX_RUNNING_JOBS})")
+            self._starting += 1
+        proc: subprocess.Popen | None = None
+        reserved = True
+        try:
+            proc = spawn()
+            job = _Job(proc, label, timeout, MAX_JOB_BUFFER_BYTES)
+            with self._lock:
+                finished = sorted(
+                    (j for j in self._jobs.values() if j.done), key=lambda j: j.finished_at
+                )
+                for old in finished[: max(0, len(finished) - MAX_FINISHED_JOBS + 1)]:
+                    del self._jobs[old.id]
+                while job.id in self._jobs:
+                    job.id = secrets.token_hex(4)
+                self._jobs[job.id] = job
+                self._starting -= 1
+                reserved = False
+        except BaseException:
+            if reserved:
+                with self._lock:
+                    self._starting -= 1
+            if proc is not None:
+                with contextlib.suppress(Exception):
+                    _kill_process_tree(proc, grace=0.1)
+            raise
+        with _LIVE_JOBS_LOCK:
+            _LIVE_JOBS.add(job)
+        try:
+            job.start()
+        except BaseException:
+            with self._lock:
+                self._jobs.pop(job.id, None)
+            with _LIVE_JOBS_LOCK:
+                _LIVE_JOBS.discard(job)
+            with contextlib.suppress(Exception):
+                _kill_process_tree(proc, grace=0.1)
+            raise
+        return job
+
+    def control(self, job_id: str, action: str, cursor: str | None, wait: float) -> dict:
+        if action not in ("poll", "cancel"):
+            raise ValueError("action must be 'poll' or 'cancel'")
+        offsets = _parse_cursor(cursor)
+        if isinstance(wait, bool) or not isinstance(wait, (int, float)):
+            raise ValueError("wait must be a non-negative number")
+        try:
+            valid_wait = math.isfinite(wait) and wait >= 0
+        except OverflowError:
+            valid_wait = False
+        if not valid_wait:
+            raise ValueError("wait must be a non-negative number")
+        with self._lock:
+            job = self._jobs.get(job_id) if isinstance(job_id, str) else None
+        if job is None:
+            raise JobNotFoundError(f"unknown or expired job_id: {job_id!r}")
+        if action == "cancel":
+            job.cancel()
+            wait = 0.0
+        return job.snapshot(offsets, MAX_OUTPUT_BYTES, float(min(wait, _MAX_POLL_WAIT)))
+
+
+def _parse_cursor(cursor: str | None) -> tuple[int, int]:
+    if cursor is None or cursor == "":
+        return (0, 0)
+    if not isinstance(cursor, str):
+        raise ValueError("cursor must be the value returned by the previous poll")
+    try:
+        out, err = cursor.split(":")
+        offsets = (int(out), int(err))
+    except ValueError:
+        raise ValueError("cursor must be the value returned by the previous poll") from None
+    if min(offsets) < 0:
+        raise ValueError("cursor must be the value returned by the previous poll")
+    return offsets
+
+
+_CLASS_JOBS = _JobTable()  # class-level calls such as ``BashTool.execute(...)``
 
 
 def _run_process(
@@ -1055,17 +1526,9 @@ def _run_process(
     max_bytes: int = MAX_OUTPUT_BYTES,
 ) -> dict:
     """Run *command* and return the standard structured result."""
-    _validate_cwd(cwd)
+    _validate_timeout(timeout)
     label = command if isinstance(command, str) else shlex.join(list(command))
-    proc = subprocess.Popen(
-        command,
-        shell=shell,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        cwd=cwd,
-        # Own session ⇒ own process group ⇒ timeout kills the whole tree.
-        start_new_session=os.name == "posix",
-    )
+    proc = _popen(command, shell=shell, cwd=cwd)
     stdout_raw, stderr_raw, timed_out = _communicate_bounded(proc, timeout, max_bytes)
     stdout = _as_text(stdout_raw)
     stderr = _as_text(stderr_raw)
@@ -1077,6 +1540,16 @@ def _run_process(
         "exit_code": proc.returncode,
         "timed_out": False,
     }
+
+
+def _start_job(
+    jobs: _JobTable, command: str | Sequence[str], *, shell: bool, timeout: int, cwd: str | None
+) -> dict:
+    """Spawn *command* as a background job and return its handle."""
+    _validate_timeout(timeout)
+    label = command if isinstance(command, str) else shlex.join(list(command))
+    job = jobs.start(lambda: _popen(command, shell=shell, cwd=cwd), label, timeout)
+    return {"job_id": job.id, "running": True}
 
 
 def _normalize_argv(argv: Sequence[str]) -> list[str]:
@@ -1112,6 +1585,122 @@ def _check_allowlist(argv: list[str], allowed_commands: Iterable[str]) -> None:
 # ---------------------------------------------------------------------------
 
 
+_EXECUTE_DOC = """Run a shell command line and return its captured output.
+
+Uses ``/bin/sh`` (``shell=True``), so pipes, redirects, environment
+expansion, ``&&`` chains, heredocs and Python or other interpreter scripts
+work as they do in a terminal.  The deny-list is a safety net, not a
+sandbox: it blocks known-destructive commands but does not restrict
+filesystem, network, or process access.
+
+The call is non-interactive: stdin is ``/dev/null``.  stdout and stderr
+are captured concurrently and capped at 64 KiB per stream.  ``timeout``
+is a positive wall-clock limit in seconds; on expiry the whole process group
+is terminated (SIGTERM, then SIGKILL) and ``CommandTimeoutError`` is raised
+with partial output.  ``cwd`` must be an existing directory.
+
+With ``background=True`` the command starts asynchronously and the call
+returns ``{"job_id": str, "running": True}`` immediately.  Use
+``job(job_id, action="poll", cursor=..., wait=...)`` to read incremental
+output and ``action="cancel"`` to kill the process group; the timeout is
+still enforced asynchronously and reported by ``job``.
+
+Args:
+    command: Shell command string.
+    timeout: Positive wall-clock limit in seconds.
+    cwd: Existing working directory, or ``None`` for the current one.
+    background: Run asynchronously and return a job handle.
+
+Returns:
+    Dict with ``stdout``, ``stderr``, ``exit_code`` and ``timed_out``
+    (``False`` on return; timeouts raise), or a job handle
+    ``{"job_id", "running"}`` when ``background=True``.
+
+Raises:
+    ValueError: If the command matches a dangerous pattern or ``timeout``
+        is not positive.
+    FileNotFoundError: If ``cwd`` does not exist or is not a directory.
+    CommandTimeoutError: If a foreground command exceeds ``timeout``.
+    RuntimeError: If the background job limit is reached.
+"""
+
+_EXECUTE_COMMAND_DOC = """Run one allowlisted executable with an argv list.
+
+No shell is invoked: ``argv[0]`` is resolved by basename and must be in
+the configured allowlist.  Arguments are literal, so ``;``, ``|``, ``>``,
+``$(...)`` and globs are not interpreted.  The deny-list still inspects
+the joined command.
+
+This tier is not a sandbox: allowlisted tools such as ``env``, ``find``,
+and ``git`` (plus ``xargs`` if added to the allowlist) can start other
+programs.  Add interpreters
+(``python3``, ``sh``) to ``allowed_commands`` only for trusted callers;
+use :meth:`execute` for shell scripts and pipelines.
+
+stdin is ``/dev/null``; stdout and stderr are capped at 64 KiB per
+stream.  ``timeout`` is a positive wall-clock limit in seconds and kills
+the whole process group on expiry.  ``cwd`` must be an existing
+directory.
+
+With ``background=True`` the command starts asynchronously and the call
+returns ``{"job_id": str, "running": True}``; poll or cancel it with
+``job(job_id, ...)``.
+
+Args:
+    argv: Non-empty sequence of string arguments; ``argv[0]`` is the
+        executable.
+    timeout: Positive wall-clock limit in seconds.
+    cwd: Existing working directory, or ``None`` for the current one.
+    background: Run asynchronously and return a job handle.
+
+Returns:
+    Dict with ``stdout``, ``stderr``, ``exit_code`` and ``timed_out``
+    (``False`` on return; timeouts raise), or a job handle
+    ``{"job_id", "running"}`` when ``background=True``.
+
+Raises:
+    CommandNotAllowedError: If the executable is not allowlisted.
+    TypeError: If ``argv`` is a string/mapping or holds non-string items.
+    ValueError: If ``argv`` is empty, the command is denied, or ``timeout``
+        is not positive.
+    FileNotFoundError: If ``cwd`` does not exist or is not a directory.
+    CommandTimeoutError: If a foreground command exceeds ``timeout``.
+    RuntimeError: If the background job limit is reached.
+"""
+
+_VALIDATE_DOC = """Check a shell command against the deny-list without running it.
+
+Args:
+    command: Raw shell command string.
+
+Raises:
+    ValueError: If the command matches a dangerous pattern.
+"""
+
+_JOB_DOC = """Poll or cancel a background job started with ``background=True``.
+
+``action='poll'`` returns new stdout/stderr since ``cursor``.  Pass the
+``cursor`` value from the previous poll (omit it on the first poll).  A
+poll returns at most 64 KiB per stream, so after ``running`` becomes
+``False`` keep polling with the last cursor until both ``stdout`` and
+``stderr`` are empty to drain any remaining buffered output.  When older
+output was dropped from the bounded per-stream buffer, ``lost_bytes``
+reports how many bytes were skipped.  ``wait`` blocks up to 30 seconds
+for new output or completion.
+
+``action='cancel'`` terminates the whole process group and returns the
+final snapshot.
+
+Returns a dict with ``job_id``, ``stdout``, ``stderr``, ``cursor``,
+``running`` and, once finished, ``exit_code`` (``-1`` for timeout/cancel)
+plus ``timed_out`` or ``cancelled`` when applicable.
+
+Raises:
+    JobNotFoundError: Unknown, expired, or foreign ``job_id``.
+    ValueError: Invalid ``action``, ``cursor``, or ``wait``.
+"""
+
+
 class BashTool:
     """Shell command execution with built-in safety validation.
 
@@ -1120,6 +1709,9 @@ class BashTool:
     * :meth:`execute` in raw shell mode (``shell=True``)
     * :meth:`execute_command` in structured argv mode (``shell=False``)
       gated by an executable allowlist
+
+    Both tiers accept ``background=True`` and return a job handle controlled
+    by :meth:`job`.
 
     Args:
         unsafe: When ``True``, disable the deny-list for this instance.
@@ -1143,6 +1735,7 @@ class BashTool:
     ) -> None:
         self._unsafe: bool | None = unsafe
         self._warned: bool = False
+        self._jobs = _JobTable()
         self._allow_shell: bool = allow_shell
         self._allow_unsafe_shell: bool = allow_unsafe_shell
         if allowed_commands is None:
@@ -1188,9 +1781,12 @@ class BashTool:
         command: str,
         timeout: int = 120,
         cwd: str | None = None,
+        background: bool = False,
     ) -> dict:
         """Instance implementation of :meth:`execute`."""
         self._instance_validate(command, shell=True)
+        if background:
+            return _start_job(self._jobs, command, shell=True, timeout=timeout, cwd=cwd)
         return _run_process(command, shell=True, timeout=timeout, cwd=cwd)
 
     def _execute_command_impl(
@@ -1198,11 +1794,14 @@ class BashTool:
         argv: Sequence[str],
         timeout: int = 120,
         cwd: str | None = None,
+        background: bool = False,
     ) -> dict:
         """Instance implementation of :meth:`execute_command`."""
         tokens = _normalize_argv(argv)
         _check_allowlist(tokens, self._allowed_commands)
         self._instance_validate(shlex.join(tokens), shell=False)
+        if background:
+            return _start_job(self._jobs, tokens, shell=False, timeout=timeout, cwd=cwd)
         return _run_process(tokens, shell=False, timeout=timeout, cwd=cwd)
 
     # -- Hybrid descriptors so ``BashTool.execute("ls")`` (class-level,
@@ -1214,17 +1813,32 @@ class BashTool:
         def __get__(self, instance, owner):
             if instance is None:
                 # Class-level: ``BashTool.execute("ls")``
-                def wrapper(command: str, timeout: int = 120, cwd: str | None = None) -> dict:
+                def wrapper(
+                    command: str,
+                    timeout: int = 120,
+                    cwd: str | None = None,
+                    background: bool = False,
+                ) -> dict:
                     validate_command(command)
+                    if background:
+                        return _start_job(
+                            _CLASS_JOBS, command, shell=True, timeout=timeout, cwd=cwd
+                        )
                     return _run_process(command, shell=True, timeout=timeout, cwd=cwd)
 
-                return wrapper
             else:
                 # Instance-level: ``BashTool(unsafe=True).execute("ls")``
-                def wrapper(command: str, timeout: int = 120, cwd: str | None = None) -> dict:
-                    return instance._execute_impl(command, timeout, cwd)
+                def wrapper(
+                    command: str,
+                    timeout: int = 120,
+                    cwd: str | None = None,
+                    background: bool = False,
+                ) -> dict:
+                    return instance._execute_impl(command, timeout, cwd, background)
 
-                return wrapper
+            wrapper.__name__ = "execute"
+            wrapper.__doc__ = _EXECUTE_DOC
+            return wrapper
 
     execute = _ExecuteDescriptor()  # type: ignore[assignment]
 
@@ -1233,22 +1847,33 @@ class BashTool:
             if instance is None:
 
                 def wrapper(
-                    argv: Sequence[str], timeout: int = 120, cwd: str | None = None
+                    argv: list[str],
+                    timeout: int = 120,
+                    cwd: str | None = None,
+                    background: bool = False,
                 ) -> dict:
                     tokens = _normalize_argv(argv)
                     _check_allowlist(tokens, DEFAULT_ALLOWED_COMMANDS)
                     validate_command(shlex.join(tokens))
+                    if background:
+                        return _start_job(
+                            _CLASS_JOBS, tokens, shell=False, timeout=timeout, cwd=cwd
+                        )
                     return _run_process(tokens, shell=False, timeout=timeout, cwd=cwd)
 
-                return wrapper
             else:
 
                 def wrapper(
-                    argv: Sequence[str], timeout: int = 120, cwd: str | None = None
+                    argv: list[str],
+                    timeout: int = 120,
+                    cwd: str | None = None,
+                    background: bool = False,
                 ) -> dict:
-                    return instance._execute_command_impl(argv, timeout, cwd)
+                    return instance._execute_command_impl(argv, timeout, cwd, background)
 
-                return wrapper
+            wrapper.__name__ = "execute_command"
+            wrapper.__doc__ = _EXECUTE_COMMAND_DOC
+            return wrapper
 
     execute_command = _ExecuteCommandDescriptor()  # type: ignore[assignment]
 
@@ -1259,12 +1884,41 @@ class BashTool:
                 def wrapper(command: str) -> None:
                     return validate_command(command)
 
-                return wrapper
             else:
 
                 def wrapper(command: str) -> None:
                     return instance._instance_validate(command)
 
-                return wrapper
+            wrapper.__name__ = "validate_command"
+            wrapper.__doc__ = _VALIDATE_DOC
+            return wrapper
 
     validate_command = _ValidateDescriptor()  # type: ignore[assignment]
+
+    class _JobDescriptor:
+        def __get__(self, instance, owner):
+            if instance is None:
+
+                def wrapper(
+                    job_id: str,
+                    action: str = "poll",
+                    cursor: str | None = None,
+                    wait: float = 0,
+                ) -> dict:
+                    return _CLASS_JOBS.control(job_id, action, cursor, wait)
+
+            else:
+
+                def wrapper(
+                    job_id: str,
+                    action: str = "poll",
+                    cursor: str | None = None,
+                    wait: float = 0,
+                ) -> dict:
+                    return instance._jobs.control(job_id, action, cursor, wait)
+
+            wrapper.__name__ = "job"
+            wrapper.__doc__ = _JOB_DOC
+            return wrapper
+
+    job = _JobDescriptor()  # type: ignore[assignment]

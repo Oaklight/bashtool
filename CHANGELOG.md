@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Background execution: `execute(..., background=True)` and
+  `execute_command(..., background=True)` return `{"job_id", "running"}`. The
+  single `job(job_id, action="poll"|"cancel", cursor=None, wait=0)` method reads
+  new stdout/stderr via an opaque cursor (bounded per-stream retention, `lost_bytes`
+  reported) and cancels the whole process group. Jobs are per instance; the
+  deny-list and capability gates apply as for synchronous calls.
 - Bounded output capture: stdout/stderr are drained by daemon reader threads and
   capped at `MAX_OUTPUT_BYTES + 1` bytes per stream while reading, so large
   output no longer buffers fully in memory before truncation.

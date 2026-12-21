@@ -1,5 +1,6 @@
 """Background execution and the single ``job`` control method."""
 
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -359,3 +360,48 @@ def test_direct_registration_uses_stable_names():
     for schema in registry.get_schemas():
         if schema["function"]["name"] in names:
             assert schema["function"]["description"]
+
+
+def test_job_limit_rejects_before_spawn(monkeypatch):
+    monkeypatch.setattr(bt, "MAX_RUNNING_JOBS", 1)
+    tool = BashTool()
+    handle = tool.execute("sleep 30", background=True)
+    calls = []
+    original = bt._popen
+
+    def spy(*args, **kwargs):
+        calls.append(args)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(bt, "_popen", spy)
+    with pytest.raises(RuntimeError, match="too many running jobs"):
+        tool.execute("echo should-not-run", background=True)
+    assert calls == []
+    tool.job(handle["job_id"], action="cancel")
+
+
+def test_future_cursor_rejected_before_wait():
+    tool = BashTool()
+    h = tool.execute("sleep 3; printf 'abcdefghij'", background=True)
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="beyond"):
+        tool.job(h["job_id"], cursor="1:0", wait=5)
+    assert time.monotonic() - started < 1.5
+    tool.job(h["job_id"], action="cancel")
+
+
+def test_cancel_after_process_exit_reports_real_exit_code():
+    if shutil.which("setsid") is None:
+        pytest.skip("setsid not available")
+    tool = BashTool()
+    h = tool.execute("setsid sleep 0.3 &", background=True)
+    job = tool._jobs._jobs[h["job_id"]]
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        if job.proc.poll() is not None and not job.done:
+            break
+        time.sleep(0.005)
+    else:
+        pytest.skip("could not reach post-exit pre-done window")
+    r = tool.job(h["job_id"], action="cancel")
+    assert not r.get("cancelled") and r["exit_code"] == 0

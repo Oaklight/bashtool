@@ -59,8 +59,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   non-finite waits, and non-string cursors raise `ValueError`.
 - Background job lifecycle hardening: a watcher exception always marks the job
   finished instead of leaving it stuck `running`; a timeout/cancel race reports
-  whichever event happened first; and job-limit rejection no longer holds the
-  job-table lock while killing the rejected process.
+  whichever event happened first (including cancel racing a normal exit, which
+  keeps the real exit code); the running-job limit is enforced before spawning;
+  a cursor beyond current output is rejected before waiting; and job-limit
+  rejection no longer holds the job-table lock while cleaning up.
 - An empty `cwd` now raises a descriptive `FileNotFoundError` instead of the
   raw `Popen` `[Errno 2]`.
 - The standalone server no longer advertises the inherited

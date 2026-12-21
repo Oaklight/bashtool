@@ -199,8 +199,9 @@ if HAS_SERVER:
             ``true``, ``uname``, ``uniq``, ``wc``, ``which``).
 
             No shell is invoked, but this is not a sandbox: allowlisted
-            tools such as ``env``, ``find``, ``git`` and ``xargs`` can start
-            other programs.  The deny-list still checks the joined command.
+            tools such as ``env``, ``find``, and ``git`` (plus ``xargs`` if
+            added to the allowlist) can start other programs.  The deny-list
+            still checks the joined command.
             Use ``execute`` for shell syntax or interpreter scripts unless
             the interpreter is explicitly allowlisted.
 

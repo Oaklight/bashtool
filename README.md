@@ -216,9 +216,10 @@ passes the deny-list (unless unsafe mode is enabled). Returns the same result
 dict as `execute`, or the job handle dict when `background=True`.
 
 Raises `CommandNotAllowedError` when `argv[0]` is not allowed, `TypeError` for
-a string or non-string arguments, `ValueError` for an empty sequence or a
-denied command pattern, `FileNotFoundError` for a missing `cwd`, and
-`CommandTimeoutError` on timeout.
+a string or non-string arguments, `ValueError` for an empty sequence, a denied
+command pattern, or a non-positive `timeout`, `FileNotFoundError` for a missing
+`cwd`, `RuntimeError` when the background job limit is reached, and
+`CommandTimeoutError` on a foreground timeout.
 
 ```python
 tool = BashTool(allowed_commands=["echo", "printf"])
@@ -354,7 +355,7 @@ See [docker/README_en.md](docker/README_en.md) for endpoints, direct
 
 ```sh
 pip install -e ".[dev]"
-pytest tests/ -q                 # 359 tests; server tests skip without server deps
+pytest tests/ -q                 # 362 tests; server tests skip without server deps
 pip install -e ".[server]"       # enable the server tests
 ```
 

@@ -172,8 +172,9 @@ except CommandTimeoutError as exc:
 字典；`background=True` 时返回任务句柄字典。
 
 `argv[0]` 不在白名单抛 `CommandNotAllowedError`，传入字符串或非字符串参数
-抛 `TypeError`，空序列或命中拒绝模式抛 `ValueError`，`cwd` 不存在抛
-`FileNotFoundError`，超时抛 `CommandTimeoutError`。
+抛 `TypeError`，空序列、命中拒绝模式或 `timeout` 非正数抛 `ValueError`，
+`cwd` 不存在抛 `FileNotFoundError`，后台任务数量超限抛 `RuntimeError`，
+前台超时抛 `CommandTimeoutError`。
 
 ```python
 tool = BashTool(allowed_commands=["echo", "printf"])
@@ -313,7 +314,7 @@ docker compose up -d
 
 ```sh
 pip install -e ".[dev]"
-pytest tests/ -q                 # 359 项测试；未安装 server 依赖时服务端测试跳过
+pytest tests/ -q                 # 362 项测试；未安装 server 依赖时服务端测试跳过
 pip install -e ".[server]"       # 启用服务端测试
 ```
 

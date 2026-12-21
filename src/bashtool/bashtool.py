@@ -36,7 +36,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 
 _UNSAFE_WARNED = False
@@ -1320,6 +1320,8 @@ class _Job:
         except Exception:  # pragma: no cover - defensive cleanup
             with contextlib.suppress(Exception):
                 _kill_process_tree(self.proc, grace=0.1)
+            with contextlib.suppress(Exception):
+                self.proc.wait(timeout=1.0)
             raise
         finally:
             with self.cond:
@@ -1337,9 +1339,10 @@ class _Job:
         with self.cond:
             if self.done:
                 return
-            # If the timeout already fired, keep reporting timed_out; whichever
-            # event won the race is the one the caller sees.
-            if not self.timed_out:
+            # If the timeout already fired, keep reporting timed_out; if the
+            # process already exited, let the watcher publish its real exit
+            # code.  Whichever event won the race is what the caller sees.
+            if not self.timed_out and self.proc.poll() is None:
                 self.cancelled = True
         _kill_process_tree(self.proc)
         self.wait(_CANCEL_WAIT_SECONDS)
@@ -1347,6 +1350,12 @@ class _Job:
     def snapshot(self, offsets: tuple[int, int], max_bytes: int, wait: float = 0.0) -> dict:
         """Return output past *offsets* (stdout, stderr); optionally wait for news."""
         with self.cond:
+            # Reject a cursor beyond currently produced output before waiting,
+            # so a future cursor cannot block until output catches up to it
+            # and silently skip bytes.
+            for key, offset in zip(_STREAM_KEYS, offsets, strict=True):
+                if offset > self.streams[key].total:
+                    raise ValueError(f"cursor is beyond the output produced for {key}")
             if wait > 0 and not self.done:
                 self.cond.wait_for(
                     lambda: (
@@ -1378,8 +1387,9 @@ class _Job:
             result["cursor"] = f"{ends[0]}:{ends[1]}"
             result["running"] = not self.done
             if self.done:
+                code = self.proc.returncode
                 result["exit_code"] = (
-                    -1 if self.timed_out or self.cancelled else self.proc.returncode
+                    -1 if self.timed_out or self.cancelled or code is None else code
                 )
             if self.timed_out:
                 result["timed_out"] = True
@@ -1421,23 +1431,38 @@ class _JobTable:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._jobs: dict[str, _Job] = {}
+        self._starting = 0
 
-    def start(self, proc: subprocess.Popen, label: str, timeout: float) -> _Job:
-        job = _Job(proc, label, timeout, MAX_JOB_BUFFER_BYTES)
-        rejected = False
+    def start(self, spawn: Callable[[], subprocess.Popen], label: str, timeout: float) -> _Job:
         with self._lock:
-            if sum(not j.done for j in self._jobs.values()) >= MAX_RUNNING_JOBS:
-                rejected = True
-            else:
+            running = sum(not j.done for j in self._jobs.values())
+            if running + self._starting >= MAX_RUNNING_JOBS:
+                raise RuntimeError(f"too many running jobs (max {MAX_RUNNING_JOBS})")
+            self._starting += 1
+        proc: subprocess.Popen | None = None
+        reserved = True
+        try:
+            proc = spawn()
+            job = _Job(proc, label, timeout, MAX_JOB_BUFFER_BYTES)
+            with self._lock:
                 finished = sorted(
                     (j for j in self._jobs.values() if j.done), key=lambda j: j.finished_at
                 )
                 for old in finished[: max(0, len(finished) - MAX_FINISHED_JOBS + 1)]:
                     del self._jobs[old.id]
+                while job.id in self._jobs:
+                    job.id = secrets.token_hex(4)
                 self._jobs[job.id] = job
-        if rejected:
-            _kill_process_tree(proc, grace=0.1)
-            raise RuntimeError(f"too many running jobs (max {MAX_RUNNING_JOBS})")
+                self._starting -= 1
+                reserved = False
+        except BaseException:
+            if reserved:
+                with self._lock:
+                    self._starting -= 1
+            if proc is not None:
+                with contextlib.suppress(Exception):
+                    _kill_process_tree(proc, grace=0.1)
+            raise
         with _LIVE_JOBS_LOCK:
             _LIVE_JOBS.add(job)
         try:
@@ -1523,7 +1548,7 @@ def _start_job(
     """Spawn *command* as a background job and return its handle."""
     _validate_timeout(timeout)
     label = command if isinstance(command, str) else shlex.join(list(command))
-    job = jobs.start(_popen(command, shell=shell, cwd=cwd), label, timeout)
+    job = jobs.start(lambda: _popen(command, shell=shell, cwd=cwd), label, timeout)
     return {"job_id": job.id, "running": True}
 
 
@@ -1607,7 +1632,8 @@ the configured allowlist.  Arguments are literal, so ``;``, ``|``, ``>``,
 the joined command.
 
 This tier is not a sandbox: allowlisted tools such as ``env``, ``find``,
-``git`` and ``xargs`` can start other programs.  Add interpreters
+and ``git`` (plus ``xargs`` if added to the allowlist) can start other
+programs.  Add interpreters
 (``python3``, ``sh``) to ``allowed_commands`` only for trusted callers;
 use :meth:`execute` for shell scripts and pipelines.
 

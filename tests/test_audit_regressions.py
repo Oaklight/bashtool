@@ -179,7 +179,7 @@ class TestServerToolDiscovery:
         registry = ToolRegistry()
         registry.register(BashTool(), namespace="bash")
         names = set(registry.list_tools())
-        assert {"bash-execute", "bash-execute_command", "bash-validate_command"} <= names
+        assert names == {"bash-execute", "bash-execute_command", "bash-job"}
         assert "bash-wrapper" not in names
         for name in ("bash-execute", "bash-execute_command"):
             assert len(registry.get_tool(name).description) > 200

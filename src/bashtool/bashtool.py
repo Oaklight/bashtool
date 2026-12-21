@@ -23,10 +23,12 @@ When used as a git submodule mounted at ``_vendor/bashtool/``::
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import os
 import posixpath
 import re
+import secrets
 import shlex
 import signal
 import subprocess
@@ -60,6 +62,10 @@ def _is_unsafe_mode() -> bool:
 
 class CommandNotAllowedError(PermissionError):
     """Raised when a call is refused by a capability gate or allowlist."""
+
+
+class JobNotFoundError(KeyError):
+    """Raised when a ``job_id`` is unknown, expired, or from another tool."""
 
 
 # Maximum bytes kept for stdout / stderr to prevent memory exhaustion.
@@ -1046,6 +1052,254 @@ def _validate_cwd(cwd: str | None) -> None:
         raise FileNotFoundError(f"Working directory does not exist: {cwd}")
 
 
+def _popen(command: str | Sequence[str], *, shell: bool, cwd: str | None) -> subprocess.Popen:
+    """Validate *cwd* and spawn *command* in its own session with piped output."""
+    _validate_cwd(cwd)
+    return subprocess.Popen(
+        command,
+        shell=shell,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=cwd,
+        # Own session ⇒ own process group ⇒ timeout kills the whole tree.
+        start_new_session=os.name == "posix",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Asynchronous jobs
+# ---------------------------------------------------------------------------
+
+#: Bytes retained per stream for a running or finished job.  Older output is
+#: dropped and reported through the ``*_lost`` fields of :meth:`BashTool.poll`.
+MAX_JOB_BUFFER_BYTES = 1_048_576  # 1 MiB
+#: Jobs that may run at once per :class:`BashTool`.
+MAX_RUNNING_JOBS = 16
+#: Finished jobs kept for polling; the oldest are forgotten first.
+MAX_FINISHED_JOBS = 32
+_CANCEL_WAIT_SECONDS = 5.0
+_MAX_POLL_WAIT = 30.0
+_STREAM_KEYS = ("stdout", "stderr")
+
+
+class _Stream:
+    """Output of one pipe: the retained tail plus its absolute start offset."""
+
+    def __init__(self) -> None:
+        self.buf = bytearray()
+        self.base = 0  # absolute offset of ``buf[0]``
+
+    @property
+    def total(self) -> int:
+        return self.base + len(self.buf)
+
+    def append(self, chunk: bytes, cap: int) -> None:
+        self.buf.extend(chunk)
+        excess = len(self.buf) - cap
+        if excess > 0:
+            del self.buf[:excess]
+            self.base += excess
+
+
+class _Job:
+    """A background process with independently incremental stdout/stderr."""
+
+    def __init__(self, proc: subprocess.Popen, label: str, timeout: float, cap: int) -> None:
+        self.id = secrets.token_hex(4)
+        self.proc = proc
+        self.label = label
+        self.timeout = timeout
+        self.cap = cap
+        self.streams = {"stdout": _Stream(), "stderr": _Stream()}
+        self.cond = threading.Condition()
+        self.done = False
+        self.timed_out = False
+        self.cancelled = False
+        self.finished_at = 0.0
+
+    def _read(self, key: str, pipe) -> None:
+        read = getattr(pipe, "read1", pipe.read)
+        try:
+            while True:
+                chunk = read(8192)
+                if not chunk:
+                    break
+                with self.cond:
+                    self.streams[key].append(chunk, self.cap)
+                    self.cond.notify_all()
+        except (OSError, ValueError):
+            pass
+        finally:
+            with contextlib.suppress(Exception):
+                pipe.close()
+
+    def start(self) -> None:
+        readers = [
+            threading.Thread(target=self._read, args=(key, pipe), daemon=True)
+            for key, pipe in (("stdout", self.proc.stdout), ("stderr", self.proc.stderr))
+            if pipe is not None
+        ]
+        for thread in readers:
+            thread.start()
+        threading.Thread(target=self._watch, args=(readers,), daemon=True).start()
+
+    def _watch(self, readers: list[threading.Thread]) -> None:
+        try:
+            self.proc.wait(timeout=self.timeout)
+        except subprocess.TimeoutExpired:
+            with self.cond:
+                self.timed_out = not self.cancelled
+            _kill_process_tree(self.proc)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.proc.wait(timeout=1.0)
+        # The shell is gone; sweep anything it left in the group so a job
+        # never leaks background descendants.
+        if os.name == "posix":
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.proc.pid, signal.SIGKILL)
+        deadline = time.monotonic() + 1.0
+        for thread in readers:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        with self.cond:
+            self.done = True
+            self.finished_at = time.monotonic()
+            self.cond.notify_all()
+        _LIVE_JOBS.discard(self)
+
+    def wait(self, timeout: float | None) -> bool:
+        with self.cond:
+            return self.cond.wait_for(lambda: self.done, timeout=timeout)
+
+    def cancel(self) -> None:
+        with self.cond:
+            if self.done:
+                return
+            self.cancelled = True
+        _kill_process_tree(self.proc)
+        self.wait(_CANCEL_WAIT_SECONDS)
+
+    def snapshot(self, offsets: tuple[int, int], max_bytes: int, wait: float = 0.0) -> dict:
+        """Return output past *offsets* (stdout, stderr); optionally wait for news."""
+        with self.cond:
+            if wait > 0 and not self.done:
+                self.cond.wait_for(
+                    lambda: (
+                        self.done
+                        or any(
+                            self.streams[k].total > o
+                            for k, o in zip(_STREAM_KEYS, offsets, strict=True)
+                        )
+                    ),
+                    timeout=wait,
+                )
+            result: dict = {"job_id": self.id}
+            ends: list[int] = []
+            lost_total = 0
+            for key, offset in zip(_STREAM_KEYS, offsets, strict=True):
+                stream = self.streams[key]
+                if offset > stream.total:
+                    raise ValueError(f"cursor is beyond the output produced for {key}")
+                lost = max(0, stream.base - offset)
+                start = offset + lost
+                rel = start - stream.base
+                chunk = bytes(stream.buf[rel : rel + max_bytes])
+                if not (self.done and start + len(chunk) == stream.total):
+                    # Hold back a partial multi-byte character for the next poll.
+                    chunk = chunk[: _complete_utf8_length(chunk)]
+                result[key] = chunk.decode("utf-8", errors="replace")
+                ends.append(start + len(chunk))
+                lost_total += lost
+            result["cursor"] = f"{ends[0]}:{ends[1]}"
+            result["running"] = not self.done
+            if self.done:
+                result["exit_code"] = (
+                    -1 if self.timed_out or self.cancelled else self.proc.returncode
+                )
+            if self.timed_out:
+                result["timed_out"] = True
+            if self.cancelled:
+                result["cancelled"] = True
+            if lost_total:
+                result["lost_bytes"] = lost_total
+        return result
+
+
+def _complete_utf8_length(data: bytes) -> int:
+    """Length of *data* without a trailing incomplete UTF-8 sequence."""
+    for back in range(1, min(4, len(data)) + 1):
+        byte = data[-back]
+        if byte & 0xC0 == 0x80:  # continuation byte, keep looking for the lead
+            continue
+        need = 4 if byte >= 0xF0 else 3 if byte >= 0xE0 else 2 if byte >= 0xC0 else 1
+        return len(data) - back if need > back else len(data)
+    return len(data)
+
+
+_LIVE_JOBS: set[_Job] = set()
+
+
+@atexit.register
+def _kill_live_jobs() -> None:  # pragma: no cover - interpreter shutdown
+    for job in list(_LIVE_JOBS):
+        with contextlib.suppress(Exception):
+            _kill_process_tree(job.proc, grace=0.1)
+
+
+class _JobTable:
+    """Bounded registry of background jobs for one :class:`BashTool`."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[str, _Job] = {}
+
+    def start(self, proc: subprocess.Popen, label: str, timeout: float) -> _Job:
+        job = _Job(proc, label, timeout, MAX_JOB_BUFFER_BYTES)
+        with self._lock:
+            if sum(not j.done for j in self._jobs.values()) >= MAX_RUNNING_JOBS:
+                _kill_process_tree(proc, grace=0.1)
+                raise RuntimeError(f"too many running jobs (max {MAX_RUNNING_JOBS})")
+            finished = sorted(
+                (j for j in self._jobs.values() if j.done), key=lambda j: j.finished_at
+            )
+            for old in finished[: max(0, len(finished) - MAX_FINISHED_JOBS + 1)]:
+                del self._jobs[old.id]
+            self._jobs[job.id] = job
+        _LIVE_JOBS.add(job)
+        job.start()
+        return job
+
+    def control(self, job_id: str, action: str, cursor: str | None, wait: float) -> dict:
+        if action not in ("poll", "cancel"):
+            raise ValueError("action must be 'poll' or 'cancel'")
+        offsets = _parse_cursor(cursor)
+        if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0:
+            raise ValueError("wait must be a non-negative number")
+        with self._lock:
+            job = self._jobs.get(job_id) if isinstance(job_id, str) else None
+        if job is None:
+            raise JobNotFoundError(f"unknown or expired job_id: {job_id!r}")
+        if action == "cancel":
+            job.cancel()
+            wait = 0.0
+        return job.snapshot(offsets, MAX_OUTPUT_BYTES, min(float(wait), _MAX_POLL_WAIT))
+
+
+def _parse_cursor(cursor: str | None) -> tuple[int, int]:
+    if not cursor:
+        return (0, 0)
+    try:
+        out, err = str(cursor).split(":")
+        offsets = (int(out), int(err))
+    except ValueError:
+        raise ValueError("cursor must be the value returned by the previous poll") from None
+    if min(offsets) < 0:
+        raise ValueError("cursor must be the value returned by the previous poll")
+    return offsets
+
+
+_CLASS_JOBS = _JobTable()  # class-level calls such as ``BashTool.execute(...)``
+
+
 def _run_process(
     command: str | Sequence[str],
     *,
@@ -1055,17 +1309,8 @@ def _run_process(
     max_bytes: int = MAX_OUTPUT_BYTES,
 ) -> dict:
     """Run *command* and return the standard structured result."""
-    _validate_cwd(cwd)
     label = command if isinstance(command, str) else shlex.join(list(command))
-    proc = subprocess.Popen(
-        command,
-        shell=shell,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        cwd=cwd,
-        # Own session ⇒ own process group ⇒ timeout kills the whole tree.
-        start_new_session=os.name == "posix",
-    )
+    proc = _popen(command, shell=shell, cwd=cwd)
     stdout_raw, stderr_raw, timed_out = _communicate_bounded(proc, timeout, max_bytes)
     stdout = _as_text(stdout_raw)
     stderr = _as_text(stderr_raw)
@@ -1077,6 +1322,15 @@ def _run_process(
         "exit_code": proc.returncode,
         "timed_out": False,
     }
+
+
+def _start_job(
+    jobs: _JobTable, command: str | Sequence[str], *, shell: bool, timeout: int, cwd: str | None
+) -> dict:
+    """Spawn *command* as a background job and return its handle."""
+    label = command if isinstance(command, str) else shlex.join(list(command))
+    job = jobs.start(_popen(command, shell=shell, cwd=cwd), label, timeout)
+    return {"job_id": job.id, "running": True}
 
 
 def _normalize_argv(argv: Sequence[str]) -> list[str]:
@@ -1143,6 +1397,7 @@ class BashTool:
     ) -> None:
         self._unsafe: bool | None = unsafe
         self._warned: bool = False
+        self._jobs = _JobTable()
         self._allow_shell: bool = allow_shell
         self._allow_unsafe_shell: bool = allow_unsafe_shell
         if allowed_commands is None:
@@ -1188,9 +1443,12 @@ class BashTool:
         command: str,
         timeout: int = 120,
         cwd: str | None = None,
+        background: bool = False,
     ) -> dict:
         """Instance implementation of :meth:`execute`."""
         self._instance_validate(command, shell=True)
+        if background:
+            return _start_job(self._jobs, command, shell=True, timeout=timeout, cwd=cwd)
         return _run_process(command, shell=True, timeout=timeout, cwd=cwd)
 
     def _execute_command_impl(
@@ -1198,11 +1456,14 @@ class BashTool:
         argv: Sequence[str],
         timeout: int = 120,
         cwd: str | None = None,
+        background: bool = False,
     ) -> dict:
         """Instance implementation of :meth:`execute_command`."""
         tokens = _normalize_argv(argv)
         _check_allowlist(tokens, self._allowed_commands)
         self._instance_validate(shlex.join(tokens), shell=False)
+        if background:
+            return _start_job(self._jobs, tokens, shell=False, timeout=timeout, cwd=cwd)
         return _run_process(tokens, shell=False, timeout=timeout, cwd=cwd)
 
     # -- Hybrid descriptors so ``BashTool.execute("ls")`` (class-level,
@@ -1214,15 +1475,29 @@ class BashTool:
         def __get__(self, instance, owner):
             if instance is None:
                 # Class-level: ``BashTool.execute("ls")``
-                def wrapper(command: str, timeout: int = 120, cwd: str | None = None) -> dict:
+                def wrapper(
+                    command: str,
+                    timeout: int = 120,
+                    cwd: str | None = None,
+                    background: bool = False,
+                ) -> dict:
                     validate_command(command)
+                    if background:
+                        return _start_job(
+                            _CLASS_JOBS, command, shell=True, timeout=timeout, cwd=cwd
+                        )
                     return _run_process(command, shell=True, timeout=timeout, cwd=cwd)
 
                 return wrapper
             else:
                 # Instance-level: ``BashTool(unsafe=True).execute("ls")``
-                def wrapper(command: str, timeout: int = 120, cwd: str | None = None) -> dict:
-                    return instance._execute_impl(command, timeout, cwd)
+                def wrapper(
+                    command: str,
+                    timeout: int = 120,
+                    cwd: str | None = None,
+                    background: bool = False,
+                ) -> dict:
+                    return instance._execute_impl(command, timeout, cwd, background)
 
                 return wrapper
 
@@ -1233,20 +1508,30 @@ class BashTool:
             if instance is None:
 
                 def wrapper(
-                    argv: Sequence[str], timeout: int = 120, cwd: str | None = None
+                    argv: Sequence[str],
+                    timeout: int = 120,
+                    cwd: str | None = None,
+                    background: bool = False,
                 ) -> dict:
                     tokens = _normalize_argv(argv)
                     _check_allowlist(tokens, DEFAULT_ALLOWED_COMMANDS)
                     validate_command(shlex.join(tokens))
+                    if background:
+                        return _start_job(
+                            _CLASS_JOBS, tokens, shell=False, timeout=timeout, cwd=cwd
+                        )
                     return _run_process(tokens, shell=False, timeout=timeout, cwd=cwd)
 
                 return wrapper
             else:
 
                 def wrapper(
-                    argv: Sequence[str], timeout: int = 120, cwd: str | None = None
+                    argv: Sequence[str],
+                    timeout: int = 120,
+                    cwd: str | None = None,
+                    background: bool = False,
                 ) -> dict:
-                    return instance._execute_command_impl(argv, timeout, cwd)
+                    return instance._execute_command_impl(argv, timeout, cwd, background)
 
                 return wrapper
 
@@ -1268,3 +1553,18 @@ class BashTool:
                 return wrapper
 
     validate_command = _ValidateDescriptor()  # type: ignore[assignment]
+
+    def job(
+        self,
+        job_id: str,
+        action: str = "poll",
+        cursor: str | None = None,
+        wait: float = 0,
+    ) -> dict:
+        """Poll or cancel a background job (started with background=True).
+
+        action: 'poll' returns new stdout/stderr since cursor; 'cancel' kills it.
+        cursor: the value returned by the previous call (omit for the start).
+        wait: seconds to block for new output (max 30).
+        """
+        return self._jobs.control(job_id, action, cursor, wait)

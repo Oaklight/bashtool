@@ -90,8 +90,10 @@ if HAS_SERVER:
             command: str,
             timeout: int = 120,
             cwd: str | None = None,
+            background: bool = False,
         ) -> BashResult:
-            return super()._execute_impl(command, timeout, cwd)
+            """Run a shell command. background=True returns a job_id for job()."""
+            return super()._execute_impl(command, timeout, cwd, background)
 
         @tool_metadata(  # type: ignore[misc]
             defer=True,
@@ -119,8 +121,31 @@ if HAS_SERVER:
             argv: list[str],
             timeout: int = 120,
             cwd: str | None = None,
+            background: bool = False,
         ) -> BashResult:
-            return super()._execute_command_impl(argv, timeout, cwd)
+            """Run an allowlisted argv without a shell. background=True returns a job_id."""
+            return super()._execute_command_impl(argv, timeout, cwd, background)
+
+        @tool_metadata(  # type: ignore[misc]
+            defer=True,
+            read_only_hint=False,
+            destructive_hint=True,
+            idempotent_hint=False,
+            title="Background Job",
+        )
+        def job(  # type: ignore[override]
+            self,
+            job_id: str,
+            action: str = "poll",
+            cursor: str | None = None,
+            wait: float = 0,
+        ) -> dict:
+            """Poll (new stdout+stderr since cursor) or cancel a background job. wait<=30s."""
+            return self._jobs.control(job_id, action, cursor, wait)
+
+        # Library helper, not an agent tool: a public descriptor would be
+        # auto-registered by ToolRegistry as a ``wrapper`` tool.
+        validate_command = None  # type: ignore[assignment]
 
     def create_registry(
         *,

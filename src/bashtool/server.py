@@ -52,13 +52,16 @@ if HAS_SERVER:
         """Result of ``execute`` / ``execute_command``.
 
         ``timed_out`` is ``False`` on a returned result; a timeout raises
-        ``CommandTimeoutError`` instead.
+        ``CommandTimeoutError`` instead.  With ``background=True`` the result
+        is a job handle with ``job_id`` and ``running``.
         """
 
         stdout: str
         stderr: str
         exit_code: int
         timed_out: bool
+        job_id: str
+        running: bool
 
     class BashToolServer(_CoreBashTool):
         """Subclass with server-side tool metadata.
@@ -77,7 +80,8 @@ if HAS_SERVER:
             open_world_hint=True,
             locality="local",
             search_hint=(
-                "shell bash terminal command line pipeline script python heredoc process execute"
+                "shell bash terminal command line pipeline script python heredoc "
+                "process execute background job"
             ),
             title="Execute Shell Command",
             extra={
@@ -88,6 +92,8 @@ if HAS_SERVER:
                         "stderr": {"type": "string"},
                         "exit_code": {"type": "integer"},
                         "timed_out": {"type": "boolean"},
+                        "job_id": {"type": "string"},
+                        "running": {"type": "boolean"},
                     },
                     "additionalProperties": True,
                 }
@@ -115,6 +121,11 @@ if HAS_SERVER:
             and ``CommandTimeoutError`` is raised with partial output.
             ``cwd`` must be an existing directory.
 
+            With ``background=True`` the command starts asynchronously and
+            the call returns a job handle immediately; poll incremental
+            output or cancel it with ``job(job_id, ...)``.  The timeout is
+            enforced asynchronously and reported by ``job``.
+
             A deny-list blocks known-destructive commands before execution.
             It is a safety net, not a sandbox: filesystem, network, and
             process access are otherwise unrestricted.
@@ -123,18 +134,21 @@ if HAS_SERVER:
                 command: Shell command string.
                 timeout: Positive wall-clock limit in seconds.
                 cwd: Existing working directory, or ``None``.
+                background: Run asynchronously and return a job handle.
 
             Returns:
                 ``{"stdout": str, "stderr": str, "exit_code": int,
-                "timed_out": False}``.
+                "timed_out": False}``, or ``{"job_id": str, "running": True}``
+                when ``background=True``.
 
             Raises:
                 ValueError: Dangerous command or invalid ``timeout``.
                 FileNotFoundError: ``cwd`` does not exist or is not a
                     directory.
-                CommandTimeoutError: The command exceeded ``timeout``.
+                CommandTimeoutError: A foreground command exceeded ``timeout``.
                 CommandNotAllowedError: Shell or unsafe mode is disabled
                     for this instance.
+                RuntimeError: The background job limit was reached.
             """
             return super()._execute_impl(command, timeout, cwd, background)
 
@@ -148,7 +162,7 @@ if HAS_SERVER:
             locality="local",
             search_hint=(
                 "argv subprocess structured command allowlist no shell "
-                "literal arguments executable"
+                "literal arguments executable background job"
             ),
             title="Execute Structured Command",
             extra={
@@ -159,6 +173,8 @@ if HAS_SERVER:
                         "stderr": {"type": "string"},
                         "exit_code": {"type": "integer"},
                         "timed_out": {"type": "boolean"},
+                        "job_id": {"type": "string"},
+                        "running": {"type": "boolean"},
                     },
                     "additionalProperties": True,
                 }
@@ -193,15 +209,21 @@ if HAS_SERVER:
             wall-clock limit in seconds and kills the whole process group
             on expiry.  ``cwd`` must be an existing directory.
 
+            With ``background=True`` the command starts asynchronously and
+            the call returns a job handle immediately; poll incremental
+            output or cancel it with ``job(job_id, ...)``.
+
             Args:
                 argv: Non-empty list of string arguments; ``argv[0]`` is
                     the executable.
                 timeout: Positive wall-clock limit in seconds.
                 cwd: Existing working directory, or ``None``.
+                background: Run asynchronously and return a job handle.
 
             Returns:
                 ``{"stdout": str, "stderr": str, "exit_code": int,
-                "timed_out": False}``.
+                "timed_out": False}``, or ``{"job_id": str, "running": True}``
+                when ``background=True``.
 
             Raises:
                 CommandNotAllowedError: The executable is not allowlisted.
@@ -211,7 +233,8 @@ if HAS_SERVER:
                     ``timeout`` is not positive.
                 FileNotFoundError: ``cwd`` does not exist or is not a
                     directory.
-                CommandTimeoutError: The command exceeded ``timeout``.
+                CommandTimeoutError: A foreground command exceeded ``timeout``.
+                RuntimeError: The background job limit was reached.
             """
             return super()._execute_command_impl(argv, timeout, cwd, background)
 
@@ -220,7 +243,28 @@ if HAS_SERVER:
             read_only_hint=False,
             destructive_hint=True,
             idempotent_hint=False,
+            locality="local",
+            search_hint=(
+                "background job poll cancel cursor stdout stderr wait exit code process handle"
+            ),
             title="Background Job",
+            extra={
+                "output_schema": {
+                    "type": "object",
+                    "properties": {
+                        "job_id": {"type": "string"},
+                        "stdout": {"type": "string"},
+                        "stderr": {"type": "string"},
+                        "cursor": {"type": "string"},
+                        "running": {"type": "boolean"},
+                        "exit_code": {"type": "integer"},
+                        "timed_out": {"type": "boolean"},
+                        "cancelled": {"type": "boolean"},
+                        "lost_bytes": {"type": "integer"},
+                    },
+                    "additionalProperties": True,
+                }
+            },
         )
         def job(  # type: ignore[override]
             self,
@@ -229,11 +273,38 @@ if HAS_SERVER:
             cursor: str | None = None,
             wait: float = 0,
         ) -> dict:
-            """Poll (new stdout+stderr since cursor) or cancel a background job. wait<=30s."""
+            """Poll incremental output or cancel a background job.
+
+            Controls a job started with ``background=True``.  ``action="poll"``
+            returns new ``stdout`` and ``stderr`` since ``cursor`` (pass the
+            cursor from the previous poll; omit it on the first poll).  Each
+            poll returns at most 64 KiB per stream, so after ``running``
+            becomes ``False`` keep polling with the last cursor until both
+            streams are empty to drain buffered output.  ``lost_bytes``
+            reports output dropped from the bounded 1 MiB per-stream buffer.
+            ``wait`` blocks up to 30 seconds for new output or completion.
+
+            ``action="cancel"`` kills the whole process group and returns the
+            final snapshot.  Finished results include ``exit_code`` (``-1``
+            for timeout/cancel) plus ``timed_out`` or ``cancelled``.
+
+            Args:
+                job_id: Handle returned by ``background=True``.
+                action: ``"poll"`` (default) or ``"cancel"``.
+                cursor: Cursor returned by the previous poll; omit on the first.
+                wait: Seconds to wait for new output (max 30).
+
+            Returns:
+                Dict with ``job_id``, ``stdout``, ``stderr``, ``cursor``,
+                ``running`` and status fields once finished.
+
+            Raises:
+                JobNotFoundError: Unknown, expired, or foreign ``job_id``.
+                ValueError: Invalid ``action``, ``cursor``, or ``wait``.
+            """
             return self._jobs.control(job_id, action, cursor, wait)
 
-        # Library helper, not an agent tool: a public descriptor would be
-        # auto-registered by ToolRegistry as a ``wrapper`` tool.
+        # Library helper, not an agent tool: keep it out of server discovery.
         validate_command = None  # type: ignore[assignment]
 
     def create_registry(
@@ -243,12 +314,12 @@ if HAS_SERVER:
         allow_unsafe_shell: bool = True,
         allowed_commands: list[str] | None = None,
     ):
-        """Create a :class:`ToolRegistry` with the two bashtool tools exposed.
+        """Create a :class:`ToolRegistry` with the three bashtool tools exposed.
 
-        Only ``execute`` and ``execute_command`` are registered.  Registering
-        the whole instance would also expose the inherited
-        ``validate_command`` helper under its wrapper's generated name, which
-        confuses tool discovery.
+        Only ``execute``, ``execute_command``, and ``job`` are registered.
+        Registering the whole instance would also expose the inherited
+        ``validate_command`` helper, which is a library helper rather than an
+        agent tool.
         """
         from toolregistry import ToolRegistry
 

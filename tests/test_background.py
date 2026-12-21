@@ -1,6 +1,8 @@
 """Background execution and the single ``job`` control method."""
 
+import subprocess
 import sys
+import textwrap
 import time
 
 import pytest
@@ -125,8 +127,15 @@ def test_bad_arguments():
         {"cursor": "abc"},
         {"cursor": "-1:0"},
         {"cursor": "999:0"},
+        {"cursor": 0},
+        {"cursor": True},
+        {"cursor": ["0", "0"]},
         {"action": "kill"},
         {"wait": -1},
+        {"wait": float("nan")},
+        {"wait": float("inf")},
+        {"wait": "1"},
+        {"wait": True},
     ):
         with pytest.raises(ValueError):
             tool.job(h["job_id"], **kw)
@@ -185,6 +194,102 @@ def test_public_surface_is_minimal():
     assert public == {"execute", "execute_command", "job", "validate_command"}
 
 
+@pytest.mark.parametrize("timeout", [0, -1, True, "5", float("nan"), float("inf")])
+def test_invalid_timeout_rejected_foreground_and_background(timeout):
+    with pytest.raises(ValueError, match="positive number"):
+        BashTool().execute("echo hi", timeout=timeout)
+    with pytest.raises(ValueError, match="positive number"):
+        BashTool().execute_command(["echo", "hi"], timeout=timeout)
+    tool = BashTool()
+    with pytest.raises(ValueError, match="positive number"):
+        tool.execute("echo hi", timeout=timeout, background=True)
+    with pytest.raises(ValueError, match="positive number"):
+        tool.execute_command(["echo", "hi"], timeout=timeout, background=True)
+    assert tool._jobs._jobs == {}
+
+
+def test_empty_cwd_rejected_for_background():
+    tool = BashTool()
+    with pytest.raises(FileNotFoundError, match="does not exist"):
+        tool.execute("pwd", cwd="", background=True)
+    with pytest.raises(FileNotFoundError, match="does not exist"):
+        tool.execute_command(["pwd"], cwd="", background=True)
+    assert tool._jobs._jobs == {}
+
+
+def test_stdin_not_inherited_sync_and_background():
+    harness = textwrap.dedent(
+        """
+        from bashtool import BashTool
+
+        result = BashTool.execute("cat", timeout=5)
+        print("SYNC", repr(result["stdout"]), result["exit_code"])
+        tool = BashTool()
+        handle = tool.execute("cat", timeout=5, background=True)
+        result = tool.job(handle["job_id"], wait=5)
+        print("BG", repr(result["stdout"]), result["running"], result.get("exit_code"))
+        """
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", harness],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    stdout, stderr = proc.communicate("protocol-message\n", timeout=30)
+    assert proc.returncode == 0, stderr
+    assert "SYNC '' 0" in stdout
+    assert "BG '' False 0" in stdout
+
+
+def test_poll_pages_bounded_chunks(monkeypatch):
+    monkeypatch.setattr(bt, "MAX_OUTPUT_BYTES", 10)
+    tool = BashTool()
+    h = tool.execute("printf 'abcdefghijklmnopqrstuvwxy'", background=True)
+    out = ""
+    cursor = None
+    chunks = []
+    for _ in range(20):
+        r = tool.job(h["job_id"], cursor=cursor, wait=1)
+        assert len(r["stdout"]) <= 10
+        if r["stdout"]:
+            chunks.append(r["stdout"])
+        out += r["stdout"]
+        cursor = r["cursor"]
+        if not r["running"] and not r["stdout"] and not r["stderr"]:
+            break
+    else:
+        pytest.fail("job output was not drained")
+    assert out == "abcdefghijklmnopqrstuvwxy"
+    assert len(chunks) >= 3
+
+
+def test_cancel_after_timeout_keeps_timed_out():
+    tool = BashTool()
+    h = tool.execute("sleep 30", timeout=0.05, background=True)
+    deadline = time.time() + 5
+    while tool.job(h["job_id"])["running"] and time.time() < deadline:
+        time.sleep(0.02)
+    r = tool.job(h["job_id"], action="cancel")
+    assert r["timed_out"] and not r.get("cancelled") and r["exit_code"] == -1
+
+
+def test_class_level_background_jobs_are_controllable():
+    h = BashTool.execute("echo class-out; echo class-err >&2", background=True)
+    assert set(h) == {"job_id", "running"}
+    out, err, last = _drain(BashTool, h["job_id"])
+    assert (out, err, last["exit_code"]) == ("class-out\n", "class-err\n", 0)
+
+    h2 = BashTool.execute_command(["echo", "class-argv"], background=True)
+    out, _, last = _drain(BashTool, h2["job_id"])
+    assert out == "class-argv\n" and last["exit_code"] == 0
+
+    h3 = BashTool.execute("sleep 30", background=True)
+    r = BashTool.job(h3["job_id"], action="cancel")
+    assert r["cancelled"] and not r["running"]
+
+
 def test_registry_exposes_three_tools():
     pytest.importorskip("toolregistry_server")
     from bashtool.server import create_registry
@@ -192,6 +297,64 @@ def test_registry_exposes_three_tools():
     registry = create_registry()
     names = sorted(n for n in registry.list_tools() if n.startswith("bash"))
     assert names == ["bash-execute", "bash-execute_command", "bash-job"]
+    schemas = {
+        schema["function"]["name"]: schema["function"]
+        for schema in registry.get_schemas()
+        if schema["function"]["name"].startswith("bash")
+    }
+    assert set(schemas) == set(names)
+    for name, function in schemas.items():
+        assert 100 < len(function["description"]) < 2500, name
+        assert function["parameters"]["properties"], name
+        metadata = registry.get_tool(name).metadata
+        assert metadata.defer is True
+        assert metadata.locality == "local"
+        assert metadata.search_hint
+    assert schemas["bash-execute"]["parameters"]["properties"]["background"]["default"] is False
+    assert (
+        schemas["bash-execute_command"]["parameters"]["properties"]["background"]["default"]
+        is False
+    )
+    assert set(schemas["bash-job"]["parameters"]["properties"]) == {
+        "job_id",
+        "action",
+        "cursor",
+        "wait",
+    }
+    execute_tool = registry.get_tool("bash-execute")
+    job_tool = registry.get_tool("bash-job")
+    handle = execute_tool.run({"command": "printf 'one\\ntwo\\n'", "background": True})
+    assert set(handle) == {"job_id", "running"}
+    out = ""
+    cursor = None
+    for _ in range(20):
+        result = job_tool.run({"job_id": handle["job_id"], "cursor": cursor, "wait": 1})
+        out += result["stdout"]
+        cursor = result["cursor"]
+        if not result["running"] and not result["stdout"] and not result["stderr"]:
+            break
+    else:
+        pytest.fail("registry job output was not drained")
+    assert out == "one\ntwo\n"
+
+    handle2 = execute_tool.run({"command": "sleep 30", "background": True})
+    cancelled = job_tool.run({"job_id": handle2["job_id"], "action": "cancel"})
+    assert cancelled["cancelled"] and not cancelled["running"]
+
+
+def test_direct_registration_uses_stable_names():
+    pytest.importorskip("toolregistry")
+    from toolregistry import ToolRegistry
+
+    registry = ToolRegistry()
+    registry.register(BashTool(), namespace="bash")
+    names = {n for n in registry.list_tools() if n.startswith("bash")}
+    assert names == {
+        "bash-execute",
+        "bash-execute_command",
+        "bash-validate_command",
+        "bash-job",
+    }
     for schema in registry.get_schemas():
-        if schema["function"]["name"].startswith("bash"):
-            assert 0 < len(schema["function"]["description"]) < 2500
+        if schema["function"]["name"] in names:
+            assert schema["function"]["description"]

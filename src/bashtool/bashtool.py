@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import math
 import os
 import posixpath
 import re
@@ -1193,7 +1194,13 @@ def _validate_timeout(timeout: int | float) -> None:
     Raises:
         ValueError: If *timeout* is not a positive number.
     """
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout <= 0:
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ValueError(f"timeout must be a positive number of seconds, got {timeout!r}")
+    try:
+        valid = math.isfinite(timeout) and timeout > 0
+    except OverflowError:
+        valid = False
+    if not valid:
         raise ValueError(f"timeout must be a positive number of seconds, got {timeout!r}")
 
 
@@ -1220,7 +1227,7 @@ def _popen(command: str | Sequence[str], *, shell: bool, cwd: str | None) -> sub
 # ---------------------------------------------------------------------------
 
 #: Bytes retained per stream for a running or finished job.  Older output is
-#: dropped and reported through the ``*_lost`` fields of :meth:`BashTool.poll`.
+#: dropped and reported through the ``lost_bytes`` field of :meth:`BashTool.job`.
 MAX_JOB_BUFFER_BYTES = 1_048_576  # 1 MiB
 #: Jobs that may run at once per :class:`BashTool`.
 MAX_RUNNING_JOBS = 16
@@ -1294,26 +1301,33 @@ class _Job:
 
     def _watch(self, readers: list[threading.Thread]) -> None:
         try:
-            self.proc.wait(timeout=self.timeout)
-        except subprocess.TimeoutExpired:
+            try:
+                self.proc.wait(timeout=self.timeout)
+            except subprocess.TimeoutExpired:
+                with self.cond:
+                    self.timed_out = not self.cancelled
+                _kill_process_tree(self.proc)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    self.proc.wait(timeout=1.0)
+            # The shell is gone; sweep anything it left in the group so a job
+            # never leaks background descendants.
+            if os.name == "posix":
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+            deadline = time.monotonic() + 1.0
+            for thread in readers:
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        except Exception:  # pragma: no cover - defensive cleanup
+            with contextlib.suppress(Exception):
+                _kill_process_tree(self.proc, grace=0.1)
+            raise
+        finally:
             with self.cond:
-                self.timed_out = not self.cancelled
-            _kill_process_tree(self.proc)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                self.proc.wait(timeout=1.0)
-        # The shell is gone; sweep anything it left in the group so a job
-        # never leaks background descendants.
-        if os.name == "posix":
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(self.proc.pid, signal.SIGKILL)
-        deadline = time.monotonic() + 1.0
-        for thread in readers:
-            thread.join(timeout=max(0.0, deadline - time.monotonic()))
-        with self.cond:
-            self.done = True
-            self.finished_at = time.monotonic()
-            self.cond.notify_all()
-        _LIVE_JOBS.discard(self)
+                self.done = True
+                self.finished_at = time.monotonic()
+                self.cond.notify_all()
+            with _LIVE_JOBS_LOCK:
+                _LIVE_JOBS.discard(self)
 
     def wait(self, timeout: float | None) -> bool:
         with self.cond:
@@ -1323,7 +1337,10 @@ class _Job:
         with self.cond:
             if self.done:
                 return
-            self.cancelled = True
+            # If the timeout already fired, keep reporting timed_out; whichever
+            # event won the race is the one the caller sees.
+            if not self.timed_out:
+                self.cancelled = True
         _kill_process_tree(self.proc)
         self.wait(_CANCEL_WAIT_SECONDS)
 
@@ -1385,13 +1402,17 @@ def _complete_utf8_length(data: bytes) -> int:
 
 
 _LIVE_JOBS: set[_Job] = set()
+_LIVE_JOBS_LOCK = threading.Lock()
 
 
 @atexit.register
 def _kill_live_jobs() -> None:  # pragma: no cover - interpreter shutdown
-    for job in list(_LIVE_JOBS):
-        with contextlib.suppress(Exception):
-            _kill_process_tree(job.proc, grace=0.1)
+    with _LIVE_JOBS_LOCK:
+        jobs = list(_LIVE_JOBS)
+    for job in jobs:
+        if job.proc.poll() is None:
+            with contextlib.suppress(Exception):
+                _kill_process_tree(job.proc, grace=0.1)
 
 
 class _JobTable:
@@ -1403,25 +1424,45 @@ class _JobTable:
 
     def start(self, proc: subprocess.Popen, label: str, timeout: float) -> _Job:
         job = _Job(proc, label, timeout, MAX_JOB_BUFFER_BYTES)
+        rejected = False
         with self._lock:
             if sum(not j.done for j in self._jobs.values()) >= MAX_RUNNING_JOBS:
+                rejected = True
+            else:
+                finished = sorted(
+                    (j for j in self._jobs.values() if j.done), key=lambda j: j.finished_at
+                )
+                for old in finished[: max(0, len(finished) - MAX_FINISHED_JOBS + 1)]:
+                    del self._jobs[old.id]
+                self._jobs[job.id] = job
+        if rejected:
+            _kill_process_tree(proc, grace=0.1)
+            raise RuntimeError(f"too many running jobs (max {MAX_RUNNING_JOBS})")
+        with _LIVE_JOBS_LOCK:
+            _LIVE_JOBS.add(job)
+        try:
+            job.start()
+        except BaseException:
+            with self._lock:
+                self._jobs.pop(job.id, None)
+            with _LIVE_JOBS_LOCK:
+                _LIVE_JOBS.discard(job)
+            with contextlib.suppress(Exception):
                 _kill_process_tree(proc, grace=0.1)
-                raise RuntimeError(f"too many running jobs (max {MAX_RUNNING_JOBS})")
-            finished = sorted(
-                (j for j in self._jobs.values() if j.done), key=lambda j: j.finished_at
-            )
-            for old in finished[: max(0, len(finished) - MAX_FINISHED_JOBS + 1)]:
-                del self._jobs[old.id]
-            self._jobs[job.id] = job
-        _LIVE_JOBS.add(job)
-        job.start()
+            raise
         return job
 
     def control(self, job_id: str, action: str, cursor: str | None, wait: float) -> dict:
         if action not in ("poll", "cancel"):
             raise ValueError("action must be 'poll' or 'cancel'")
         offsets = _parse_cursor(cursor)
-        if isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0:
+        if isinstance(wait, bool) or not isinstance(wait, (int, float)):
+            raise ValueError("wait must be a non-negative number")
+        try:
+            valid_wait = math.isfinite(wait) and wait >= 0
+        except OverflowError:
+            valid_wait = False
+        if not valid_wait:
             raise ValueError("wait must be a non-negative number")
         with self._lock:
             job = self._jobs.get(job_id) if isinstance(job_id, str) else None
@@ -1430,14 +1471,16 @@ class _JobTable:
         if action == "cancel":
             job.cancel()
             wait = 0.0
-        return job.snapshot(offsets, MAX_OUTPUT_BYTES, min(float(wait), _MAX_POLL_WAIT))
+        return job.snapshot(offsets, MAX_OUTPUT_BYTES, float(min(wait, _MAX_POLL_WAIT)))
 
 
 def _parse_cursor(cursor: str | None) -> tuple[int, int]:
-    if not cursor:
+    if cursor is None or cursor == "":
         return (0, 0)
+    if not isinstance(cursor, str):
+        raise ValueError("cursor must be the value returned by the previous poll")
     try:
-        out, err = str(cursor).split(":")
+        out, err = cursor.split(":")
         offsets = (int(out), int(err))
     except ValueError:
         raise ValueError("cursor must be the value returned by the previous poll") from None
@@ -1527,24 +1570,33 @@ filesystem, network, or process access.
 
 The call is non-interactive: stdin is ``/dev/null``.  stdout and stderr
 are captured concurrently and capped at 64 KiB per stream.  ``timeout``
-is a wall-clock limit in seconds; on expiry the whole process group is
-terminated (SIGTERM, then SIGKILL) and ``CommandTimeoutError`` is raised
+is a positive wall-clock limit in seconds; on expiry the whole process group
+is terminated (SIGTERM, then SIGKILL) and ``CommandTimeoutError`` is raised
 with partial output.  ``cwd`` must be an existing directory.
+
+With ``background=True`` the command starts asynchronously and the call
+returns ``{"job_id": str, "running": True}`` immediately.  Use
+``job(job_id, action="poll", cursor=..., wait=...)`` to read incremental
+output and ``action="cancel"`` to kill the process group; the timeout is
+still enforced asynchronously and reported by ``job``.
 
 Args:
     command: Shell command string.
     timeout: Positive wall-clock limit in seconds.
     cwd: Existing working directory, or ``None`` for the current one.
+    background: Run asynchronously and return a job handle.
 
 Returns:
     Dict with ``stdout``, ``stderr``, ``exit_code`` and ``timed_out``
-    (``False`` on return; timeouts raise).
+    (``False`` on return; timeouts raise), or a job handle
+    ``{"job_id", "running"}`` when ``background=True``.
 
 Raises:
     ValueError: If the command matches a dangerous pattern or ``timeout``
         is not positive.
     FileNotFoundError: If ``cwd`` does not exist or is not a directory.
-    CommandTimeoutError: If the command exceeds ``timeout``.
+    CommandTimeoutError: If a foreground command exceeds ``timeout``.
+    RuntimeError: If the background job limit is reached.
 """
 
 _EXECUTE_COMMAND_DOC = """Run one allowlisted executable with an argv list.
@@ -1564,15 +1616,21 @@ stream.  ``timeout`` is a positive wall-clock limit in seconds and kills
 the whole process group on expiry.  ``cwd`` must be an existing
 directory.
 
+With ``background=True`` the command starts asynchronously and the call
+returns ``{"job_id": str, "running": True}``; poll or cancel it with
+``job(job_id, ...)``.
+
 Args:
     argv: Non-empty sequence of string arguments; ``argv[0]`` is the
         executable.
     timeout: Positive wall-clock limit in seconds.
     cwd: Existing working directory, or ``None`` for the current one.
+    background: Run asynchronously and return a job handle.
 
 Returns:
     Dict with ``stdout``, ``stderr``, ``exit_code`` and ``timed_out``
-    (``False`` on return; timeouts raise).
+    (``False`` on return; timeouts raise), or a job handle
+    ``{"job_id", "running"}`` when ``background=True``.
 
 Raises:
     CommandNotAllowedError: If the executable is not allowlisted.
@@ -1580,7 +1638,8 @@ Raises:
     ValueError: If ``argv`` is empty, the command is denied, or ``timeout``
         is not positive.
     FileNotFoundError: If ``cwd`` does not exist or is not a directory.
-    CommandTimeoutError: If the command exceeds ``timeout``.
+    CommandTimeoutError: If a foreground command exceeds ``timeout``.
+    RuntimeError: If the background job limit is reached.
 """
 
 _VALIDATE_DOC = """Check a shell command against the deny-list without running it.
@@ -1592,6 +1651,29 @@ Raises:
     ValueError: If the command matches a dangerous pattern.
 """
 
+_JOB_DOC = """Poll or cancel a background job started with ``background=True``.
+
+``action='poll'`` returns new stdout/stderr since ``cursor``.  Pass the
+``cursor`` value from the previous poll (omit it on the first poll).  A
+poll returns at most 64 KiB per stream, so after ``running`` becomes
+``False`` keep polling with the last cursor until both ``stdout`` and
+``stderr`` are empty to drain any remaining buffered output.  When older
+output was dropped from the bounded per-stream buffer, ``lost_bytes``
+reports how many bytes were skipped.  ``wait`` blocks up to 30 seconds
+for new output or completion.
+
+``action='cancel'`` terminates the whole process group and returns the
+final snapshot.
+
+Returns a dict with ``job_id``, ``stdout``, ``stderr``, ``cursor``,
+``running`` and, once finished, ``exit_code`` (``-1`` for timeout/cancel)
+plus ``timed_out`` or ``cancelled`` when applicable.
+
+Raises:
+    JobNotFoundError: Unknown, expired, or foreign ``job_id``.
+    ValueError: Invalid ``action``, ``cursor``, or ``wait``.
+"""
+
 
 class BashTool:
     """Shell command execution with built-in safety validation.
@@ -1601,6 +1683,9 @@ class BashTool:
     * :meth:`execute` in raw shell mode (``shell=True``)
     * :meth:`execute_command` in structured argv mode (``shell=False``)
       gated by an executable allowlist
+
+    Both tiers accept ``background=True`` and return a job handle controlled
+    by :meth:`job`.
 
     Args:
         unsafe: When ``True``, disable the deny-list for this instance.
@@ -1784,17 +1869,30 @@ class BashTool:
 
     validate_command = _ValidateDescriptor()  # type: ignore[assignment]
 
-    def job(
-        self,
-        job_id: str,
-        action: str = "poll",
-        cursor: str | None = None,
-        wait: float = 0,
-    ) -> dict:
-        """Poll or cancel a background job (started with background=True).
+    class _JobDescriptor:
+        def __get__(self, instance, owner):
+            if instance is None:
 
-        action: 'poll' returns new stdout/stderr since cursor; 'cancel' kills it.
-        cursor: the value returned by the previous call (omit for the start).
-        wait: seconds to block for new output (max 30).
-        """
-        return self._jobs.control(job_id, action, cursor, wait)
+                def wrapper(
+                    job_id: str,
+                    action: str = "poll",
+                    cursor: str | None = None,
+                    wait: float = 0,
+                ) -> dict:
+                    return _CLASS_JOBS.control(job_id, action, cursor, wait)
+
+            else:
+
+                def wrapper(
+                    job_id: str,
+                    action: str = "poll",
+                    cursor: str | None = None,
+                    wait: float = 0,
+                ) -> dict:
+                    return instance._jobs.control(job_id, action, cursor, wait)
+
+            wrapper.__name__ = "job"
+            wrapper.__doc__ = _JOB_DOC
+            return wrapper
+
+    job = _JobDescriptor()  # type: ignore[assignment]

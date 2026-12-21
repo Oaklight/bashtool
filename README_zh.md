@@ -32,6 +32,7 @@ bashtool 是一个独立库，为 LLM Agent 提供统一的 shell 命令执行�
 
 - **安全拒绝列表**——20+ 条模式在子进程创建前拦截危险命令（破坏性 `rm`、`eval`/`exec`、fork 炸弹、`git push --force` 等）。`rm` 标志会被归一化，因此 `rm -rf /x`、`rm -r -f /x`、`rm --recursive --force /x` 视为相同；包装链（`sudo -u …`、`env -i`、`nice -n`、`timeout 5`、`xargs`、`busybox`）、`find -exec` 负载、`sh -c`/`bash -lc` 负载、`$(…)`/反引号替换以及 `;`、`&`、`|`、换行符之间的每个片段都会作为独立命令检查（引号内的分隔符视为文本）；分组（`( … )`、`{ …; }`、`!`）和复合关键字会被先剥离，GNU 长选项按唯一前缀匹配（`rm --rec -f`）。`rm` 目标按结构判定，而非绝对路径形态：根目录、系统目录名、不可重装的目录树（`/usr/bin`、`/lib*`、`/boot`、`/dev`、`/var/lib` …）、`$HOME`、`~`、`.`、`..` 以及这些路径的 shell 展开或斜杠变形（`//etc`、`./`、`/et?`、`/{etc,usr}`）会被拦截，而应用子目录（`rm -rf /tmp/build`、`/srv/app/cache`、`/etc/nginx/cache`）和单引号内的危险文本（`echo 'rm -rf /'`）会被放行。受保护目录的相对写法（`rm -rf usr/lib`）不会被解析，因为拒绝列表不知道工作目录。
 - **输出截断**——stdout/stderr 限制 64 KB，防止内存耗尽
+- **后台任务**——`execute(..., background=True)` 与 `execute_command(..., background=True)` 立即返回任务句柄。可用 `job(job_id, cursor=..., wait=...)` 增量读取 stdout/stderr，或用 `job(job_id, action="cancel")` 终止整个进程组。每个任务每个输出流最多保留 1 MiB（丢弃的字节数通过 `lost_bytes` 报告）；每次轮询每个流最多返回 64 KiB
 - **非交互 stdin**——子进程的 stdin 为 `/dev/null`，不会消费调用方的 stdin（服务端使用 MCP stdio 传输时尤其重要）
 - **超时**——可配置的正数 wall-clock 超时，杀掉整棵进程树（shell *及其* 启动的所有子进程，含 SIGTERM 宽限期）并抛出 `CommandTimeoutError`。通过 `setsid` 脱离会话的子进程不在进程组内，不会被杀死；其部分输出仍会随异常返回
 - **工作目录**——可选 `cwd` 参数，带存在性校验
@@ -143,17 +144,18 @@ tool = BashTool(unsafe=True)  # 在 toolregistry-hub 中通过 tools.yaml kwargs
 structured = BashTool(allow_shell=False, allowed_commands=["git", "rg"])
 ```
 
-### `BashTool.execute(command, timeout=120, cwd=None) -> dict`
+### `BashTool.execute(command, timeout=120, cwd=None, background=False) -> dict`
 
 执行 shell 命令并返回结果。
 
 - **command** (`str`): Shell 命令字符串。
 - **timeout** (`int`): 正数的超时秒数，默认 120。零、负数或非数字会在进程启动前抛 `ValueError`。
 - **cwd** (`str | None`): 工作目录，默认当前进程目录。
+- **background** (`bool`): 为 `True` 时异步启动并立即返回 `{"job_id": "...", "running": True}`，通过 `job()` 轮询或取消。
 
-返回含 `stdout`、`stderr`、`exit_code`、`timed_out` 的 `dict`（正常返回时 `timed_out` 恒为 `False`——超时会抛异常）。
+返回含 `stdout`、`stderr`、`exit_code`、`timed_out` 的 `dict`（正常返回时 `timed_out` 恒为 `False`——超时会抛异常）；`background=True` 时返回任务句柄字典。
 
-若命中危险模式抛 `ValueError`，`cwd` 不存在抛 `FileNotFoundError`，超时抛 `CommandTimeoutError`。超时异常携带超时前已写入的部分 `stdout`/`stderr`，以及 `exit_code == -1` 和 `to_dict()`（供需要旧返回形态的调用方使用）：
+若命中危险模式或 `timeout` 非正数抛 `ValueError`，`cwd` 不存在抛 `FileNotFoundError`，后台任务数量超限抛 `RuntimeError`，前台超时抛 `CommandTimeoutError`（后台超时通过 `job()` 报告）。超时异常携带超时前已写入的部分 `stdout`/`stderr`，以及 `exit_code == -1` 和 `to_dict()`（供需要旧返回形态的调用方使用）：
 
 ```python
 try:
@@ -162,12 +164,12 @@ except CommandTimeoutError as exc:
     print(exc.stdout, exc.exit_code, exc.to_dict())
 ```
 
-### `BashTool.execute_command(argv, timeout=120, cwd=None) -> dict`
+### `BashTool.execute_command(argv, timeout=120, cwd=None, background=False) -> dict`
 
 结构化 argv 层：检查可执行文件 basename 是否在白名单内，并检查拼接后的
 命令是否通过 deny-list（unsafe 模式除外），然后以
 `subprocess.Popen(argv, shell=False)` 执行。返回与 `execute` 相同结构的结果
-字典。
+字典；`background=True` 时返回任务句柄字典。
 
 `argv[0]` 不在白名单抛 `CommandNotAllowedError`，传入字符串或非字符串参数
 抛 `TypeError`，空序列或命中拒绝模式抛 `ValueError`，`cwd` 不存在抛
@@ -180,6 +182,46 @@ tool.execute_command(["echo", "a; echo b"])  # 字面量；不经过 shell
 
 两层都在读取时持续排空 stdout/stderr，每个流最多保留 `MAX_OUTPUT_BYTES + 1`
 字节，因此命令输出数 MB 也不会耗尽内存。
+
+### 后台执行
+
+```python
+from bashtool import BashTool
+
+tool = BashTool()
+handle = tool.execute("make build", background=True)
+# handle == {"job_id": "...", "running": True}
+
+out, cursor = "", None
+while True:
+    result = tool.job(handle["job_id"], cursor=cursor, wait=10)
+    out += result["stdout"]
+    cursor = result["cursor"]
+    if not result["running"] and not result["stdout"] and not result["stderr"]:
+        break
+
+# 或者终止整个进程组：
+# tool.job(handle["job_id"], action="cancel")
+```
+
+实例上启动的任务属于该实例；通过类级调用 `BashTool.execute(..., background=True)` 启动的任务用 `BashTool.job(...)` 控制。
+
+### `BashTool.job(job_id, action="poll", cursor=None, wait=0) -> dict`
+
+轮询或取消通过 `background=True` 启动的后台任务。
+
+- **job_id** (`str`): `background=True` 返回的句柄。
+- **action** (`str`): `"poll"`（默认）返回新的 stdout/stderr；`"cancel"` 终止整个进程组并返回最终快照。
+- **cursor** (`str | None`): 上一次轮询返回的游标；首次轮询省略。传入格式错误或超出已产生输出的游标会抛 `ValueError`。
+- **wait** (`float`): 等待新输出或任务结束的秒数（上限 30）。负数或非有限值抛 `ValueError`。
+
+返回含 `job_id`、`stdout`、`stderr`、`cursor`、`running` 的 `dict`；结束后还包含 `exit_code`（超时或取消为 `-1`），适用时包含 `timed_out` 或 `cancelled`。单次轮询每个流最多返回 `MAX_OUTPUT_BYTES`（64 KiB），因此 `running` 变为 `False` 后仍应使用上次游标继续轮询，直到 `stdout` 与 `stderr` 都为空以排空剩余缓冲输出。每个任务每个流最多保留 1 MiB；发生丢弃时 `lost_bytes` 报告跳过的字节数。每个 `BashTool` 实例最多同时运行 16 个任务、保留 32 个已完成任务（最旧的先淘汰）。
+
+未知、过期或属于其他实例的 `job_id` 抛 `JobNotFoundError`；无效的 `action`、`cursor` 或 `wait` 抛 `ValueError`。
+
+### `JobNotFoundError`
+
+`job()` 遇到未知、过期或属于其他工具实例的 `job_id` 时抛出，继承 `KeyError`。
 
 ### `CommandTimeoutError`
 
@@ -246,6 +288,8 @@ app = BashToolApp(unsafe=True, allow_shell=False)
 app.serve_openapi(host="127.0.0.1", port=8000)
 ```
 
+服务端在 `bash` 命名空间下注册三个面向 Agent 的工具：`bash-execute`、`bash-execute_command` 和 `bash-job`（轮询/取消），均带 `defer=True`、`locality="local"` 与 `search_hint` 发现元数据。
+
 核心保持 `dependencies=[]`；服务端依赖仅在 `bashtool[server]` 下。
 
 ### Docker
@@ -269,7 +313,7 @@ docker compose up -d
 
 ```sh
 pip install -e ".[dev]"
-pytest tests/ -q                 # 331 项测试；未安装 server 依赖时服务端测试跳过
+pytest tests/ -q                 # 359 项测试；未安装 server 依赖时服务端测试跳过
 pip install -e ".[server]"       # 启用服务端测试
 ```
 

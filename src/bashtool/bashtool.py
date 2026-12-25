@@ -1105,7 +1105,7 @@ def _kill_process_tree(proc: subprocess.Popen, grace: float = 0.5) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _stream_reader(stream, limit: int, sink: dict[str, bytearray], key: str) -> None:
+def _stream_reader(stream, limit: int, sink: dict[str, bytearray], key: str, ctx=None) -> None:
     """Drain *stream* into ``sink[key]`` keeping at most *limit* bytes."""
     buf = sink[key]
     read = getattr(stream, "read1", stream.read)
@@ -1118,7 +1118,10 @@ def _stream_reader(stream, limit: int, sink: dict[str, bytearray], key: str) -> 
                 chunk = chunk.encode("utf-8", errors="replace")
             remaining = limit - len(buf)
             if remaining > 0:
-                buf.extend(chunk[:remaining])
+                part = chunk[:remaining]
+                buf.extend(part)
+                if ctx is not None and hasattr(ctx, "report_result"):
+                    ctx.report_result({"stream": key, "text": _as_text(part)})
     except (OSError, ValueError):
         pass
     finally:
@@ -1130,6 +1133,7 @@ def _communicate_bounded(
     proc: subprocess.Popen,
     timeout: int,
     max_bytes: int,
+    ctx=None,
 ) -> tuple[bytes, bytes, bool]:
     """Wait for *proc* while draining stdout/stderr with a byte cap.
 
@@ -1150,25 +1154,36 @@ def _communicate_bounded(
             continue
         thread = threading.Thread(
             target=_stream_reader,
-            args=(stream, limit, sink, key),
+            args=(stream, limit, sink, key, ctx),
             daemon=True,
         )
         thread.start()
         threads.append(thread)
 
     timed_out = False
-    try:
-        proc.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _kill_process_tree(proc)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.wait(timeout=1.0)
+    cancelled = False
+    end = time.monotonic() + timeout
+    while True:
+        cancelled = bool(ctx is not None and ctx.cancelled)
+        remaining = end - time.monotonic()
+        if cancelled or remaining <= 0:
+            timed_out = not cancelled
+            _kill_process_tree(proc)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=1.0)
+            break
+        try:
+            proc.wait(timeout=min(remaining, 0.1) if ctx is not None else remaining)
+            break
+        except subprocess.TimeoutExpired:
+            continue
 
     deadline = time.monotonic() + 1.0
     for thread in threads:
         thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
+    if cancelled:
+        ctx.check_cancelled()
     return bytes(sink["stdout"]), bytes(sink["stderr"]), timed_out
 
 
@@ -1524,12 +1539,13 @@ def _run_process(
     timeout: int,
     cwd: str | None,
     max_bytes: int = MAX_OUTPUT_BYTES,
+    ctx=None,
 ) -> dict:
     """Run *command* and return the standard structured result."""
     _validate_timeout(timeout)
     label = command if isinstance(command, str) else shlex.join(list(command))
     proc = _popen(command, shell=shell, cwd=cwd)
-    stdout_raw, stderr_raw, timed_out = _communicate_bounded(proc, timeout, max_bytes)
+    stdout_raw, stderr_raw, timed_out = _communicate_bounded(proc, timeout, max_bytes, ctx)
     stdout = _as_text(stdout_raw)
     stderr = _as_text(stderr_raw)
     if timed_out:
@@ -1782,12 +1798,13 @@ class BashTool:
         timeout: int = 120,
         cwd: str | None = None,
         background: bool = False,
+        _ctx=None,
     ) -> dict:
         """Instance implementation of :meth:`execute`."""
         self._instance_validate(command, shell=True)
         if background:
             return _start_job(self._jobs, command, shell=True, timeout=timeout, cwd=cwd)
-        return _run_process(command, shell=True, timeout=timeout, cwd=cwd)
+        return _run_process(command, shell=True, timeout=timeout, cwd=cwd, ctx=_ctx)
 
     def _execute_command_impl(
         self,
@@ -1795,6 +1812,7 @@ class BashTool:
         timeout: int = 120,
         cwd: str | None = None,
         background: bool = False,
+        _ctx=None,
     ) -> dict:
         """Instance implementation of :meth:`execute_command`."""
         tokens = _normalize_argv(argv)
@@ -1802,7 +1820,7 @@ class BashTool:
         self._instance_validate(shlex.join(tokens), shell=False)
         if background:
             return _start_job(self._jobs, tokens, shell=False, timeout=timeout, cwd=cwd)
-        return _run_process(tokens, shell=False, timeout=timeout, cwd=cwd)
+        return _run_process(tokens, shell=False, timeout=timeout, cwd=cwd, ctx=_ctx)
 
     # -- Hybrid descriptors so ``BashTool.execute("ls")`` (class-level,
     # backward compat) and ``BashTool(unsafe=True).execute("ls")``

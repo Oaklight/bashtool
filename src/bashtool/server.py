@@ -105,6 +105,7 @@ if HAS_SERVER:
             timeout: int = 120,
             cwd: str | None = None,
             background: bool = False,
+            _ctx=None,
         ) -> BashResult:
             """Run a shell command line and return its captured output.
 
@@ -150,7 +151,7 @@ if HAS_SERVER:
                     for this instance.
                 RuntimeError: The background job limit was reached.
             """
-            return super()._execute_impl(command, timeout, cwd, background)
+            return super()._execute_impl(command, timeout, cwd, background, _ctx)
 
         @tool_metadata(  # type: ignore[misc]
             defer=True,
@@ -186,17 +187,13 @@ if HAS_SERVER:
             timeout: int = 120,
             cwd: str | None = None,
             background: bool = False,
+            _ctx=None,
         ) -> BashResult:
             """Run one allowlisted executable with an argv list, no shell.
 
             Use this when arguments must stay literal: ``;``, ``|``, ``>``,
             ``$(...)``, quotes and globs are passed through unchanged.
-            ``argv[0]`` is resolved by basename and must be in the
-            configured allowlist (by default: ``basename``, ``cat``,
-            ``cut``, ``date``, ``dirname``, ``echo``, ``env``, ``false``,
-            ``find``, ``git``, ``grep``, ``head``, ``ls``, ``printf``,
-            ``pwd``, ``rg``, ``sort``, ``tail``, ``test``, ``tr``,
-            ``true``, ``uname``, ``uniq``, ``wc``, ``which``).
+            The executable basename must be in the configured allowlist.
 
             No shell is invoked, but this is not a sandbox: allowlisted
             tools such as ``env``, ``find``, and ``git`` (plus ``xargs`` if
@@ -237,7 +234,7 @@ if HAS_SERVER:
                 CommandTimeoutError: A foreground command exceeded ``timeout``.
                 RuntimeError: The background job limit was reached.
             """
-            return super()._execute_command_impl(argv, timeout, cwd, background)
+            return super()._execute_command_impl(argv, timeout, cwd, background, _ctx)
 
         @tool_metadata(  # type: ignore[misc]
             defer=True,

@@ -3,52 +3,53 @@
 [![Docker Image Version](https://img.shields.io/docker/v/oaklight/bashtool?label=Docker&logo=docker)](https://hub.docker.com/r/oaklight/bashtool)
 [![GitHub](https://img.shields.io/badge/GitHub-Oaklight/bashtool-blue?logo=github)](https://github.com/Oaklight/bashtool)
 
-Standalone Docker deployment for `bashtool-server`, exposing the tool over
-OpenAPI, MCP streamable HTTP, and MCP SSE behind one Caddy gateway.
+Standalone Docker deployment for `bashtool-server`, built on the
+`oaklight/toolregistry-server` base image. One gateway process exposes
+OpenAPI, MCP streamable HTTP, MCP SSE and the opt-in admin panel on port 8000.
 
 ## Quick start
 
 ```sh
 cp .env.sample .env             # set API_BEARER_TOKEN
-# replace the bcrypt hash in Caddyfile for the admin routes
 docker compose up -d
 ```
 
-Gateway endpoints:
+Endpoints:
 
-| Path | Backend |
-|------|---------|
-| `/` (OpenAPI docs at `/docs`) | `openapi:8000` |
-| `/mcp` | `mcp-streamable-http:8000` |
-| `/sse` | `mcp-sse:8000` |
-| `/admin/openapi/`, `/admin/mcp-http/`, `/admin/mcp-sse/` | admin panels on `:8001`, gated by Caddy basic auth |
+| Path | Frontend |
+|------|----------|
+| `/openapi/docs` | OpenAPI documentation |
+| `/openapi/openapi.json` | OpenAPI document |
+| `/mcp` | MCP streamable HTTP |
+| `/sse` | MCP SSE |
+| `/admin` | Admin panel (opt-in, `--admin --admin-token-file`) |
 
-Generate an admin password hash:
-
-```sh
-docker run --rm caddy:2-alpine caddy hash-password --plaintext YOUR_PASSWORD
-```
-
-Copy the result into `Caddyfile` in place of `REPLACE_WITH_BCRYPT_HASH`.
-
-Set `GATEWAY_PORT` to change the published port (default `8080`).
+Set `PORT` to change the published port (default `8000`) and `IMAGE_TAG` to
+pin the image version (default `latest`).
 
 ## Direct container run
 
 ```sh
 docker run --rm -p 8000:8000 --env-file .env oaklight/bashtool:latest
 docker run --rm -p 8000:8000 --env-file .env oaklight/bashtool:latest \
-  bashtool-server --host=0.0.0.0 --port=8000 --transport=streamable-http
+  bashtool-server openapi --host=0.0.0.0 --port=8000
 docker run --rm -p 8000:8000 --env-file .env oaklight/bashtool:latest \
-  bashtool-server --host=0.0.0.0 --port=8000 --transport=sse
+  bashtool-server gateway --host=0.0.0.0 --port=8000 --admin \
+  --admin-token-file=/config/admin-token
 ```
 
 ## Build from source
 
+The Dockerfile copies `dist/` for local wheels, so create it first:
+
 ```sh
-cd docker
-docker build -f Dockerfile -t oaklight/bashtool:latest ..
+mkdir -p dist
+docker build -f docker/Dockerfile -t oaklight/bashtool:latest .
 ```
+
+Use `--build-arg SERVER_VERSION=0.13.0` to choose the base server image,
+`PACKAGE_VERSION` to install a release from PyPI, or `LOCAL_WHEEL` to install
+a wheel from `dist/`.
 
 ## Security notes
 

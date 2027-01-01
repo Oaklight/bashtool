@@ -3,52 +3,52 @@
 [![Docker Image Version](https://img.shields.io/docker/v/oaklight/bashtool?label=Docker&logo=docker)](https://hub.docker.com/r/oaklight/bashtool)
 [![GitHub](https://img.shields.io/badge/GitHub-Oaklight/bashtool-blue?logo=github)](https://github.com/Oaklight/bashtool)
 
-`bashtool-server` 的独立 Docker 部署，通过一个 Caddy 网关同时暴露 OpenAPI、
-MCP streamable HTTP 和 MCP SSE。
+`bashtool-server` 的独立 Docker 部署，建立在 `oaklight/toolregistry-server`
+基镜像之上。单个网关进程在端口 8000 上同时提供 OpenAPI、MCP streamable HTTP、
+MCP SSE 以及可选的管理面板。
 
 ## 快速开始
 
 ```sh
 cp .env.sample .env             # 设置 API_BEARER_TOKEN
-# 替换 Caddyfile 中的 bcrypt 哈希以保护管理路由
 docker compose up -d
 ```
 
-网关入口：
+入口：
 
-| 路径 | 后端 |
+| 路径 | 前端 |
 |------|------|
-| `/`（OpenAPI 文档位于 `/docs`） | `openapi:8000` |
-| `/mcp` | `mcp-streamable-http:8000` |
-| `/sse` | `mcp-sse:8000` |
-| `/admin/openapi/`、`/admin/mcp-http/`、`/admin/mcp-sse/` | `:8001` 管理面板，由 Caddy basic auth 保护 |
+| `/openapi/docs` | OpenAPI 文档 |
+| `/openapi/openapi.json` | OpenAPI 文档 JSON |
+| `/mcp` | MCP streamable HTTP |
+| `/sse` | MCP SSE |
+| `/admin` | 管理面板（需 `--admin --admin-token-file` 启用） |
 
-生成管理密码哈希：
-
-```sh
-docker run --rm caddy:2-alpine caddy hash-password --plaintext YOUR_PASSWORD
-```
-
-将结果填入 `Caddyfile` 中 `REPLACE_WITH_BCRYPT_HASH` 的位置。
-
-可通过 `GATEWAY_PORT` 修改发布端口（默认 `8080`）。
+可通过 `PORT` 修改发布端口（默认 `8000`），通过 `IMAGE_TAG` 固定镜像版本
+（默认 `latest`）。
 
 ## 直接运行容器
 
 ```sh
 docker run --rm -p 8000:8000 --env-file .env oaklight/bashtool:latest
 docker run --rm -p 8000:8000 --env-file .env oaklight/bashtool:latest \
-  bashtool-server --host=0.0.0.0 --port=8000 --transport=streamable-http
+  bashtool-server openapi --host=0.0.0.0 --port=8000
 docker run --rm -p 8000:8000 --env-file .env oaklight/bashtool:latest \
-  bashtool-server --host=0.0.0.0 --port=8000 --transport=sse
+  bashtool-server gateway --host=0.0.0.0 --port=8000 --admin \
+  --admin-token-file=/config/admin-token
 ```
 
 ## 从源码构建
 
+Dockerfile 会从 `dist/` 复制本地 wheel，请先创建该目录：
+
 ```sh
-cd docker
-docker build -f Dockerfile -t oaklight/bashtool:latest ..
+mkdir -p dist
+docker build -f docker/Dockerfile -t oaklight/bashtool:latest .
 ```
+
+可用 `--build-arg SERVER_VERSION=0.13.0` 选择基镜像版本，用 `PACKAGE_VERSION`
+从 PyPI 安装指定版本，或用 `LOCAL_WHEEL` 安装 `dist/` 中的 wheel。
 
 ## 安全说明
 

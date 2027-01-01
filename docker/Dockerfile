@@ -1,29 +1,56 @@
 # syntax=docker/dockerfile:1
-FROM python:3.11-slim
+#
+# bashtool server image, built on the toolregistry-server base image.
+ARG SERVER_VERSION=0.13.0
+FROM oaklight/toolregistry-server:${SERVER_VERSION}
 
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
+# PyPI configuration
+ARG PYPI_MIRROR
+ARG EXTRA_INDEX_URL
+# Install source: local wheel or PyPI
+ARG LOCAL_WHEEL
+ARG PACKAGE_VERSION
 
-WORKDIR /app
+# The base image runs as appuser; switch to root to install packages.
+USER root
 
-# Run the tool as an unprivileged user; the container boundary is the sandbox.
-ARG UID=10001
-RUN adduser \
-    --disabled-password \
-    --gecos "" \
-    --uid "${UID}" \
-    appuser
+RUN mkdir -p /tmp/dist/
 
-COPY pyproject.toml README.md ./
-COPY src/ src/
+# Copy only dist/ for local wheels (never COPY the full tree).
+COPY dist/ /tmp/dist/
 
-# server_all installs the OpenAPI, gateway and MCP transports.
-RUN pip install --no-cache-dir ".[server_all]" && \
-    chown -R appuser:appuser /app
+RUN PIP_FLAGS="--no-cache-dir --root-user-action=ignore"; \
+    if [ -n "$PYPI_MIRROR" ]; then \
+        PIP_FLAGS="$PIP_FLAGS -i $PYPI_MIRROR"; \
+    fi; \
+    if [ -n "$LOCAL_WHEEL" ] && [ -f "/tmp/dist/$LOCAL_WHEEL" ]; then \
+        # Pre-install any extra local wheels (e.g. unreleased dependencies) \
+        for whl in /tmp/dist/*.whl; do \
+            [ -e "$whl" ] || continue; \
+            case "$(basename "$whl")" in \
+                "${LOCAL_WHEEL}") ;; \
+                *) pip install $PIP_FLAGS "$whl" 2>/dev/null || true ;; \
+            esac; \
+        done; \
+        echo "Installing from local wheel: $LOCAL_WHEEL"; \
+        pip install $PIP_FLAGS "/tmp/dist/${LOCAL_WHEEL}[server]"; \
+    elif [ -n "$EXTRA_INDEX_URL" ] && [ -n "$PACKAGE_VERSION" ]; then \
+        echo "Installing bashtool==$PACKAGE_VERSION from $EXTRA_INDEX_URL (no-deps)"; \
+        pip install $PIP_FLAGS --extra-index-url "$EXTRA_INDEX_URL" --no-deps \
+            "bashtool[server]==$PACKAGE_VERSION"; \
+        echo "Installing dependencies from PyPI"; \
+        pip install $PIP_FLAGS "bashtool[server]==$PACKAGE_VERSION"; \
+    elif [ -n "$PACKAGE_VERSION" ]; then \
+        echo "Installing bashtool[server]==$PACKAGE_VERSION"; \
+        pip install $PIP_FLAGS "bashtool[server]==$PACKAGE_VERSION"; \
+    else \
+        echo "Installing latest bashtool[server] from PyPI"; \
+        pip install $PIP_FLAGS "bashtool[server]"; \
+    fi && \
+    rm -rf /tmp/dist/
 
 USER appuser
 
 EXPOSE 8000
-EXPOSE 8001
 
-CMD ["bashtool-server", "--host", "0.0.0.0", "--port", "8000", "--transport", "openapi"]
+CMD ["bashtool-server", "gateway", "--host=0.0.0.0", "--port=8000"]

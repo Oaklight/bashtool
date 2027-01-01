@@ -57,7 +57,7 @@ pip install bashtool[server_openapi]  # + FastAPI 网关
 pip install bashtool[server_mcp]      # + MCP 传输
 ```
 
-或作为 [toolregistry-hub](https://github.com/Oaklight/toolregistry-hub) 的 git submodule 引入，位于 `src/toolregistry_hub/bashtool`（Hub 在边界处附加工具元数据；包本身保持无依赖）。可选的 `server.py` 仅供独立 `bashtool-server` 入口使用，Hub 不会导入。
+[toolregistry-hub](https://github.com/Oaklight/toolregistry-hub) 通过可选 extra 依赖已发布的 `bashtool` 包（Hub 在边界处附加工具元数据；包本身保持无依赖）。可选的 `server.py` 仅供独立 `bashtool-server` 入口使用，Hub 不会导入。
 
 ## 快速开始
 
@@ -268,11 +268,17 @@ while True:
 ```sh
 pip install bashtool[server]
 bashtool-server --help
-bashtool-server --port 8000 --transport openapi          # REST
-bashtool-server --port 8000 --transport sse --unsafe     # MCP via SSE，且禁用 deny-list
-bashtool-server --no-shell --allowed-command echo        # 仅保留结构化层
-bashtool-server --no-unsafe-shell                        # 拒绝 unsafe 模式调用
+bashtool-server gateway --host 0.0.0.0 --port 8000       # 单进程提供 OpenAPI + MCP + SSE
+bashtool-server openapi --host 0.0.0.0 --port 8000       # 仅 REST
+bashtool-server mcp --transport sse --unsafe             # MCP via SSE，且禁用 deny-list
+bashtool-server gateway --no-shell --allowed-command echo # 仅保留结构化层
+bashtool-server gateway --no-unsafe-shell                 # 拒绝 unsafe 模式调用
 ```
+
+命令行来自 `toolregistry-server`：`openapi`、`mcp`、`gateway`、`local-hub`、
+`hub-shim` 与 `keys` 均可用，包括网关认证（`--tokens`、`--keys-db`）与管理面板
+（`gateway --admin --admin-token-file`）。bashtool 能力开关由 `openapi`、`mcp`
+和 `gateway` 接受。
 
 或以编程方式：
 
@@ -297,13 +303,12 @@ app.serve_openapi(host="127.0.0.1", port=8000)
 
 Docker Hub 镜像：[`oaklight/bashtool`](https://hub.docker.com/r/oaklight/bashtool)。
 
-`docker/` 目录包含 `Dockerfile`、在单个 Caddy 网关后同时运行 OpenAPI、
-MCP streamable HTTP 和 MCP SSE 的 `compose.yaml`（管理面板使用 basic auth），
-以及 `.env.sample`：
+镜像建立在 `oaklight/toolregistry-server` 之上，只安装 `bashtool`。`docker/`
+目录包含 `Dockerfile`、运行单网关进程的 `compose.yaml` 以及 `.env.sample`：
 
 ```sh
 cd docker
-cp .env.sample .env   # 设置 API_BEARER_TOKEN；替换 Caddyfile 中的 bcrypt 哈希
+cp .env.sample .env   # 设置 API_BEARER_TOKEN
 docker compose up -d
 ```
 

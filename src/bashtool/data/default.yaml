@@ -1,0 +1,4 @@
+# Default configuration used by bashtool-server when --config is omitted.
+# The standalone app builds its registry directly; this file gives the
+# toolregistry-server CLI a valid config path for OAuth and gateway settings.
+tools: []

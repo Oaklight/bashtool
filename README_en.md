@@ -70,7 +70,7 @@ pip install bashtool[server_openapi]  # + FastAPI gateway
 pip install bashtool[server_mcp]      # + MCP transports
 ```
 
-Or vendored as a git submodule of [toolregistry-hub](https://github.com/Oaklight/toolregistry-hub) at `src/toolregistry_hub/bashtool` (the Hub attaches tool metadata itself; the package stays dependency-free). The optional `server.py` is never imported by the Hub — it is only used by the standalone `bashtool-server` entry point.
+[toolregistry-hub](https://github.com/Oaklight/toolregistry-hub) depends on the released `bashtool` package through its optional extra (the Hub attaches tool metadata itself; the package stays dependency-free). The optional `server.py` is never imported by the Hub — it is only used by the standalone `bashtool-server` entry point.
 
 ## Usage
 
@@ -307,11 +307,18 @@ Standalone exposure without toolregistry-hub:
 ```sh
 pip install bashtool[server]
 bashtool-server --help
-bashtool-server --port 8000 --transport openapi          # REST
-bashtool-server --port 8000 --transport sse --unsafe     # MCP via SSE, deny-list disabled
-bashtool-server --no-shell --allowed-command echo        # structured tier only
-bashtool-server --no-unsafe-shell                        # refuse unsafe-mode calls
+bashtool-server gateway --host 0.0.0.0 --port 8000       # OpenAPI + MCP + SSE in one process
+bashtool-server openapi --host 0.0.0.0 --port 8000       # REST only
+bashtool-server mcp --transport sse --unsafe             # MCP via SSE, deny-list disabled
+bashtool-server gateway --no-shell --allowed-command echo # structured tier only
+bashtool-server gateway --no-unsafe-shell                 # refuse unsafe-mode calls
 ```
+
+The command line comes from `toolregistry-server`: `openapi`, `mcp`, `gateway`,
+`local-hub`, `hub-shim` and `keys` all work, including gateway authentication
+(`--tokens`, `--keys-db`) and the admin panel (`gateway --admin
+--admin-token-file`). The bashtool capability flags are accepted by `openapi`,
+`mcp` and `gateway`.
 
 Or programmatically:
 
@@ -338,13 +345,13 @@ Core stays `dependencies=[]`; server deps are only under `bashtool[server]`.
 
 Docker Hub image: [`oaklight/bashtool`](https://hub.docker.com/r/oaklight/bashtool).
 
-The `docker/` directory contains the `Dockerfile`, a `compose.yaml` that runs
-OpenAPI, MCP streamable HTTP, and MCP SSE behind one Caddy gateway (with basic
-auth on the admin panels), and `.env.sample`:
+The image is built on `oaklight/toolregistry-server` and installs only
+`bashtool`. The `docker/` directory contains the `Dockerfile`, a `compose.yaml`
+that runs the single gateway process, and `.env.sample`:
 
 ```sh
 cd docker
-cp .env.sample .env   # set API_BEARER_TOKEN; replace the bcrypt hash in Caddyfile
+cp .env.sample .env   # set API_BEARER_TOKEN
 docker compose up -d
 ```
 

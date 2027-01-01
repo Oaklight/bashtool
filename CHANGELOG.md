@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Server layer on toolregistry-server 0.13**: `bashtool-server` now uses
+  `toolregistry_server.cli.CLI` with `openapi` / `mcp` / `gateway` / `keys`
+  subcommands, so gateway authentication and the server admin panel
+  (`gateway --admin --admin-token-file`) are available. The bashtool capability
+  flags (`--unsafe`, `--no-shell`, `--no-unsafe-shell`, `--allowed-command`)
+  are accepted by the serving subcommands. The old flat invocation
+  (`bashtool-server --port 8000 --transport openapi`) is replaced by
+  `bashtool-server openapi --port 8000` / `bashtool-server gateway`.
+- **Dependencies**: `bashtool[server]` now requires
+  `toolregistry>=0.24.0,<1.0.0` and `toolregistry-server>=0.13.0`.
+- **Docker**: the image is built on `oaklight/toolregistry-server:0.13.0`
+  and installs only `bashtool`; the default command is
+  `bashtool-server gateway --host=0.0.0.0 --port=8000`. Compose runs one
+  service on port 8000 instead of the three-service Caddy stack.
+
 ### Added
 
 - Background execution: `execute(..., background=True)` and

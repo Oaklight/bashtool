@@ -11,14 +11,15 @@ Hub — Hub uses its own ``bash_tool.py`` wrapper for registration.
 
 from __future__ import annotations
 
-import argparse
 import sys
+from pathlib import Path
 from typing import TypedDict
 
 try:
     from toolregistry import ToolTag, tool_metadata
     from toolregistry_server import ServerIdentity
     from toolregistry_server.app import App
+    from toolregistry_server.cli import CLI
 
     HAS_SERVER = True
 except ImportError:  # pragma: no cover - optional dep
@@ -27,6 +28,7 @@ except ImportError:  # pragma: no cover - optional dep
     tool_metadata = None  # type: ignore[assignment]
     ServerIdentity = None  # type: ignore[assignment]
     App = None  # type: ignore[assignment]
+    CLI = None  # type: ignore[assignment]
 
 from bashtool import BashTool as _CoreBashTool
 
@@ -383,68 +385,72 @@ if HAS_SERVER:
         """Create a :class:`BashToolApp` ready to serve."""
         return BashToolApp(**kwargs)
 
+    _DEFAULT_CONFIG = Path(__file__).with_name("data") / "default.yaml"
+
+    class BashToolCLI(CLI):
+        """``bashtool-server`` command line on the toolregistry-server CLI.
+
+        Every serving command (``openapi``, ``mcp``, ``gateway``) accepts the
+        bashtool capability flags.  When ``--config`` is omitted the packaged
+        empty config is used; :class:`BashToolApp` builds its registry
+        directly, so the file only supplies OAuth and gateway settings.
+        """
+
+        def __init__(self, app: BashToolApp | None = None) -> None:
+            super().__init__(app=app or BashToolApp())
+
+        def configure_subparsers(self, subparsers) -> None:
+            for name in ("openapi", "mcp", "gateway"):
+                parser = subparsers.get(name)
+                if parser is None:
+                    continue
+                parser.set_defaults(config=str(_DEFAULT_CONFIG))
+                parser.add_argument(
+                    "--unsafe",
+                    action="store_true",
+                    help="Disable deny-list (same as BASHTOOL_UNSAFE=1)",
+                )
+                parser.add_argument(
+                    "--no-shell",
+                    dest="allow_shell",
+                    action="store_false",
+                    default=True,
+                    help=(
+                        "Refuse raw shell calls (execute); structured "
+                        "execute_command stays available"
+                    ),
+                )
+                parser.add_argument(
+                    "--no-unsafe-shell",
+                    dest="allow_unsafe_shell",
+                    action="store_false",
+                    default=True,
+                    help="Refuse calls that would run with unsafe mode enabled",
+                )
+                parser.add_argument(
+                    "--allowed-command",
+                    dest="allowed_commands",
+                    action="append",
+                    default=None,
+                    help=(
+                        "Executable name allowed for execute_command "
+                        "(repeatable; replaces default list)"
+                    ),
+                )
+
+        def dispatch(self, parsed) -> None:
+            if hasattr(parsed, "allow_shell"):
+                app = self.app
+                if getattr(parsed, "unsafe", False):
+                    app._unsafe = True
+                app._allow_shell = parsed.allow_shell
+                app._allow_unsafe_shell = parsed.allow_unsafe_shell
+                app._allowed_commands = parsed.allowed_commands
+            super().dispatch(parsed)
+
     def main(argv: list[str] | None = None) -> None:
         """CLI entry point for ``bashtool-server``."""
-        parser = argparse.ArgumentParser(prog="bashtool-server", description=IDENTITY.description)
-        parser.add_argument(
-            "--host", default="127.0.0.1", help="Host to bind (default: 127.0.0.1)"
-        )
-        parser.add_argument("--port", type=int, default=8000, help="Port to bind (default: 8000)")
-        parser.add_argument(
-            "--unsafe", action="store_true", help="Disable deny-list (same as BASHTOOL_UNSAFE=1)"
-        )
-        parser.add_argument(
-            "--no-shell",
-            dest="allow_shell",
-            action="store_false",
-            help="Refuse raw shell calls (execute); structured execute_command stays available",
-        )
-        parser.add_argument(
-            "--no-unsafe-shell",
-            dest="allow_unsafe_shell",
-            action="store_false",
-            help="Refuse calls that would run with unsafe mode enabled",
-        )
-        parser.add_argument(
-            "--allowed-command",
-            dest="allowed_commands",
-            action="append",
-            help="Executable name allowed for execute_command (repeatable; replaces default list)",
-        )
-        parser.add_argument(
-            "--admin-port",
-            type=int,
-            default=None,
-            help="Enable the core admin panel on this port (optional)",
-        )
-        parser.add_argument(
-            "--transport",
-            choices=["openapi", "mcp", "sse", "streamable-http", "gateway"],
-            default="openapi",
-            help="Transport to serve (default: openapi)",
-        )
-        args = parser.parse_args(argv)
-
-        # ``unsafe`` CLI flag takes precedence
-        unsafe: bool | None = True if args.unsafe else None
-
-        app = BashToolApp(
-            unsafe=unsafe,
-            allow_shell=args.allow_shell,
-            allow_unsafe_shell=args.allow_unsafe_shell,
-            allowed_commands=args.allowed_commands,
-            admin_port=args.admin_port,
-        )
-        if args.transport == "openapi":
-            app.serve_openapi(host=args.host, port=args.port)
-        elif args.transport == "mcp":
-            app.serve_mcp(transport="stdio")
-        elif args.transport in ("sse", "streamable-http"):
-            app.serve_mcp(host=args.host, port=args.port, transport=args.transport)
-        elif args.transport == "gateway":
-            app.serve_gateway(host=args.host, port=args.port)
-        else:
-            parser.error(f"unknown transport: {args.transport}")
+        return BashToolCLI().main(argv)
 
 else:  # pragma: no cover - no server deps
 

@@ -240,9 +240,11 @@ if HAS_SERVER:
 
         @tool_metadata(  # type: ignore[misc]
             defer=True,
+            tags={ToolTag.DESTRUCTIVE, ToolTag.PRIVILEGED},
             read_only_hint=False,
             destructive_hint=True,
             idempotent_hint=False,
+            open_world_hint=False,
             locality="local",
             search_hint=(
                 "background job poll cancel cursor stdout stderr wait exit code process handle"

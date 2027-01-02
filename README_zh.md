@@ -295,7 +295,7 @@ app = BashToolApp(unsafe=True, allow_shell=False)
 app.serve_openapi(host="127.0.0.1", port=8000)
 ```
 
-服务端在 `bash` 命名空间下注册三个面向 Agent 的工具：`bash-execute`、`bash-execute_command` 和 `bash-job`（轮询/取消），均带 `defer=True`、`locality="local"` 与 `search_hint` 发现元数据。
+服务端在 `bash` 命名空间下注册三个面向 Agent 的工具：`bash-execute`、`bash-execute_command` 和 `bash-job`（轮询/取消），均带 `defer=True`、`locality="local"` 与 `search_hint` 发现元数据，并带有 `destructive`、`privileged` 标签，因此 `remote` profile 会将其过滤掉。
 
 核心保持 `dependencies=[]`；服务端依赖仅在 `bashtool[server]` 下。
 

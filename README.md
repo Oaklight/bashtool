@@ -68,7 +68,13 @@ pip install bashtool                  # core only (zero deps)
 pip install bashtool[server]          # + OpenAPI/MCP exposure via toolregistry-server
 pip install bashtool[server_openapi]  # + FastAPI gateway
 pip install bashtool[server_mcp]      # + MCP transports
+pip install "bashtool[server_all]"    # + all server transports
 ```
+
+`server_openapi` and `server_mcp` are feature-marker extras: the OpenAPI and
+MCP servers run on `toolregistry-server`'s vendored native implementations,
+so these extras install no third-party packages beyond `toolregistry-server`.
+They are kept so each transport stays visible in the dependency list.
 
 Or vendored as a git submodule of [toolregistry-hub](https://github.com/Oaklight/toolregistry-hub) at `src/toolregistry_hub/bashtool` (the Hub attaches tool metadata itself; the package stays dependency-free). The optional `server.py` is never imported by the Hub — it is only used by the standalone `bashtool-server` entry point.
 

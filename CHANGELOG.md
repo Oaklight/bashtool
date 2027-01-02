@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`bash-job` metadata**: the background job tool now declares
+  `ToolTag.DESTRUCTIVE` and `ToolTag.PRIVILEGED` tags and
+  `open_world_hint=False`, so the `remote` deployment profile disables it
+  together with `bash-execute` and `bash-execute_command`.
+
 ### Changed
 
 - **Server layer on toolregistry-server 0.13**: `bashtool-server` now uses

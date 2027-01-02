@@ -191,3 +191,21 @@ class TestServerToolDiscovery:
             tool.run({"command": "echo hi"})
         structured = registry.get_tool("bash-execute_command")
         assert structured.run({"argv": ["echo", "ok"]})["stdout"].strip() == "ok"
+
+    def test_remote_profile_disables_all_bash_tools(self, _server):
+        from toolregistry_server import apply_profile
+
+        registry = _server.create_registry()
+        apply_profile(registry, "remote")
+        for name in ("bash-execute", "bash-execute_command", "bash-job"):
+            assert registry.is_enabled(name) is False
+
+    def test_job_carries_destructive_privileged_tags(self, _server):
+        from toolregistry import ToolTag
+
+        metadata = _server.create_registry().get_tool("bash-job").metadata
+        assert metadata.tags == {ToolTag.DESTRUCTIVE, ToolTag.PRIVILEGED}
+        assert metadata.open_world_hint is False
+        assert metadata.read_only_hint is False
+        assert metadata.destructive_hint is True
+        assert metadata.idempotent_hint is False

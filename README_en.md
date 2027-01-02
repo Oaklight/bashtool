@@ -337,7 +337,8 @@ app.serve_openapi(host="127.0.0.1", port=8000)
 
 The server registers three agent-facing tools in namespace `bash`:
 `bash-execute`, `bash-execute_command`, and `bash-job` (poll/cancel).  Each is
-deferred with `defer=True`, `locality="local"`, and a `search_hint`.
+deferred with `defer=True`, `locality="local"`, and a `search_hint`, and is
+tagged `destructive` and `privileged` so the `remote` profile filters it out.
 
 Core stays `dependencies=[]`; server deps are only under `bashtool[server]`.
 
